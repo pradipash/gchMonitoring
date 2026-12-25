@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildMonthGrid, calculateStreaks, cycleKey, shiftCycleKey } from './history.js'
+import {
+  buildMonthGrid,
+  calculateStreaks,
+  cycleKey,
+  getGameColor,
+  shiftCycleKey,
+} from './history.js'
 
 describe('history and streak calculations', () => {
   const ba = {
@@ -98,6 +104,15 @@ describe('history and streak calculations', () => {
     expect(allByKey.get('2026-12-22').status).toBe('all-done')
     expect(allByKey.get('2026-12-23').status).toBe('partial')
     expect(allByKey.get('2026-12-25').status).toBe('partial')
+    expect(allByKey.get('2026-12-22').perGame.map((g) => g.color)).toEqual(['#f4f4f5', '#38bdf8'])
     expect(all.summary.perfectDays).toBe(1)
+  })
+
+  it('resolves built-in and custom game colors for calendar dots', () => {
+    expect(getGameColor({ id: 'ak', name: 'Arknights' })).toBe('#38bdf8')
+    expect(getGameColor({ id: 'zzz', name: 'Zenless Zone Zero' })).toBe('#f97316')
+    expect(getGameColor({ id: 'ba', name: 'Blue Archive' })).toBe('#f4f4f5')
+    expect(getGameColor({ id: 'ak', name: 'Arknights', color: '#a855f7' })).toBe('#a855f7')
+    expect(getGameColor({ id: 'custom', name: 'Wuthering Waves' }, 0)).toMatch(/^#[0-9a-f]{6}$/i)
   })
 })

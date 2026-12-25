@@ -6,12 +6,9 @@ if (-not (Test-Path $csc)) {
   throw "Could not find C# compiler at $csc"
 }
 
-$outDir = Join-Path $root 'dist-watcher'
-New-Item -ItemType Directory -Force $outDir | Out-Null
-
 $src = Join-Path $PSScriptRoot 'watcher-tray\GachaWatcher.cs'
 $icon = Join-Path $PSScriptRoot 'watcher-tray\watcher.ico'
-$outExe = Join-Path $outDir 'GachaWatcher.exe'
+$outExe = Join-Path $root 'GachaWatcher.exe'
 
 & $csc `
   /nologo `

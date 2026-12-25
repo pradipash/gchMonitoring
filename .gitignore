@@ -12,6 +12,7 @@ node_modules
 dist
 dist-ssr
 dist-watcher
+GachaWatcher.exe
 coverage
 *.local
 

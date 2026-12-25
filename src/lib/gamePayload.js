@@ -22,10 +22,14 @@ export function normalizeGamePayload(data) {
     throw new Error('Reminder lead time must be between 1 and 1440 minutes.')
   }
 
+  const rawColor = String(data?.color ?? '').trim()
+  const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : ''
+
   return {
     name,
     server: String(data?.server ?? '').trim(),
     iconUrl: String(data?.iconUrl ?? '').trim(),
+    ...(color ? { color } : {}),
     resetHour,
     resetMinute,
     utcOffsetMin,

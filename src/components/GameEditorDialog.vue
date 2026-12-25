@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { GAME_COLOR_PRESETS, getGameColor } from '@/lib/history'
 import { DEFAULT_REMIND_BEFORE_MIN, formatUtcOffset } from '@/lib/reset'
 
 defineProps({
@@ -44,6 +45,7 @@ const form = reactive({
   name: '',
   server: '',
   iconUrl: '',
+  color: '',
   resetTime: '04:00',
   utcOffsetMin: 480,
   remindBeforeMin: DEFAULT_REMIND_BEFORE_MIN,
@@ -82,6 +84,7 @@ function resetForm(game = null) {
     form.name = game.name ?? ''
     form.server = game.server ?? ''
     form.iconUrl = game.iconUrl ?? ''
+    form.color = getGameColor(game)
     form.resetTime = `${hh}:${mm}`
     form.utcOffsetMin = game.utcOffsetMin ?? 480
     form.remindBeforeMin = game.remindBeforeMin ?? DEFAULT_REMIND_BEFORE_MIN
@@ -91,6 +94,7 @@ function resetForm(game = null) {
     form.name = ''
     form.server = ''
     form.iconUrl = ''
+    form.color = '#38bdf8'
     form.resetTime = '04:00'
     form.utcOffsetMin = 480
     form.remindBeforeMin = DEFAULT_REMIND_BEFORE_MIN
@@ -150,6 +154,7 @@ function handleSubmit() {
       name: form.name,
       server: form.server,
       iconUrl: form.iconUrl,
+      color: form.color,
       resetHour: hh,
       resetMinute: mm,
       utcOffsetMin: form.utcOffsetMin,
@@ -243,6 +248,24 @@ defineExpose({ openForCreate, openForEdit })
     </div>
 
     <form class="editor-form" @submit.prevent="handleSubmit">
+      <div class="field">
+        <span class="field-label">Calendar dot color</span>
+        <div class="color-row" role="group" aria-label="Calendar dot color">
+          <button
+            v-for="preset in GAME_COLOR_PRESETS"
+            :key="preset.id"
+            type="button"
+            class="color-swatch-btn"
+            :aria-pressed="form.color.toLowerCase() === preset.hex.toLowerCase()"
+            :aria-label="preset.label"
+            :title="preset.label"
+            @click="form.color = preset.hex"
+          >
+            <span class="color-swatch-dot" :style="{ backgroundColor: preset.hex }"></span>
+          </button>
+        </div>
+      </div>
+
       <div class="form-row-2">
         <div class="field">
           <label for="game-name">Game name <span aria-hidden="true">*</span></label>
@@ -322,6 +345,24 @@ defineExpose({ openForCreate, openForEdit })
             />
             <span v-else>{{ (form.name || '?').slice(0, 2).toUpperCase() }}</span>
           </span>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">Calendar dot color</span>
+        <div class="color-row" role="group" aria-label="Calendar dot color">
+          <button
+            v-for="preset in GAME_COLOR_PRESETS"
+            :key="preset.id"
+            type="button"
+            class="color-swatch-btn"
+            :aria-pressed="form.color.toLowerCase() === preset.hex.toLowerCase()"
+            :aria-label="preset.label"
+            :title="preset.label"
+            @click="form.color = preset.hex"
+          >
+            <span class="color-swatch-dot" :style="{ backgroundColor: preset.hex }"></span>
+          </button>
         </div>
       </div>
 
@@ -636,6 +677,39 @@ select {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.color-swatch-btn {
+  width: 2.25rem;
+  height: 2.25rem;
+  min-inline-size: max(2.25rem, var(--target-size));
+  min-block-size: max(2.25rem, var(--target-size));
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-raised);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: border-color 0.15s var(--ease-out);
+}
+
+.color-swatch-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.color-swatch-dot {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.38);
 }
 
 .icon-input-row {

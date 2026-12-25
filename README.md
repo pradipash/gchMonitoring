@@ -13,7 +13,7 @@ Live app: <https://pradipash.github.io/gchMonitoring/>
 - **Theme toggle**: Follows your OS light/dark preference by default, with a manual System / Light / Dark override per device.
 - **History calendar & login streaks**: Tracks completed and missed daily reset cycles in each game's server timezone, shows active streak badges on game cards, and provides an interactive monthly calendar modal (All games + per-game views) where past days can be manually toggled.
 - **Discord reminders**: A Cloudflare Worker cron trigger (`*/10 * * * *`) checks every 10 minutes and sends one grouped Discord message per reset window for games you haven't finished yet, optionally pinging a Discord role (`DISCORD_ROLE_ID`) for a persistent numbered notification badge.
-- **PC auto-check & offline catch-up (optional)**: Run the Windows system-tray watcher (`dist-watcher\GachaWatcher.exe` via `npm run build:watcher`, or `npm run watch`) on your PC and turn on **Auto-check** in the header menu. Sessions lasting `>= 1 min` are logged to `%LOCALAPPDATA%\GachaResetWatcher\sessions.json` (72h retention) so games played while the browser tab was closed are automatically checked and backfilled the next time you open the site.
+- **PC auto-check & offline catch-up (optional)**: Run the Windows system-tray watcher (`GachaWatcher.exe` in the project root via `npm run build:watcher`, or `npm run watch`) on your PC and turn on **Auto-check** in the header menu. Sessions lasting `>= 1 min` are logged to `%LOCALAPPDATA%\GachaResetWatcher\sessions.json` (72h retention) so games played while the browser tab was closed are automatically checked and backfilled the next time you open the site.
 
 ## First-Time Setup
 
@@ -48,7 +48,7 @@ You can test the trigger immediately from **Cloudflare Dashboard → Workers & P
 npm install
 npm run dev           # Start dev server
 npm run watch         # Start terminal game-process watcher for PC auto-check
-npm run build:watcher # Compile silent Windows system-tray watcher (dist-watcher/GachaWatcher.exe)
+npm run build:watcher # Compile silent Windows system-tray watcher (GachaWatcher.exe in project root)
 npm test              # Run unit tests (Vitest)
 npm run lint      # Lint with ESLint
 npm run build     # Production build + PWA service worker

@@ -1,6 +1,12 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { buildMonthGrid, calculateStreaks, cycleKey } from '@/lib/history'
+import { computed, ref } from 'vue'
+import {
+  buildMonthGrid,
+  calculateStreaks,
+  cycleKey,
+  getGameColor,
+  MAX_DOT_GAMES,
+} from '@/lib/history'
 
 const props = defineProps({
   games: { type: Array, default: () => [] },
@@ -11,24 +17,25 @@ const emit = defineEmits(['toggle-day'])
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-const dialogRef = ref(null)
 const selectedGameId = ref(null) // null = All games
-const viewYear = ref(new Date().getFullYear())
-const viewMonth = ref(new Date().getMonth())
+const viewYear = ref(props.now.getFullYear())
+const viewMonth = ref(props.now.getMonth())
 const selectedDayKey = ref('')
 
 const visibleGames = computed(() => props.games.filter((g) => !g.hidden))
+const useDots = computed(() => visibleGames.value.length <= MAX_DOT_GAMES)
 
-const selectableGames = computed(() => {
-  if (!selectedGameId.value) return visibleGames.value
-  const hasSelected = visibleGames.value.some((g) => g.id === selectedGameId.value)
-  if (hasSelected) return visibleGames.value
-  const extra = props.games.find((g) => g.id === selectedGameId.value)
-  return extra ? [...visibleGames.value, extra] : visibleGames.value
-})
+const gamesWithColors = computed(() =>
+  visibleGames.value.map((game, idx) => ({
+    ...game,
+    dotColor: getGameColor(game, idx),
+  })),
+)
 
 const selectedGame = computed(() =>
-  selectedGameId.value ? props.games.find((g) => g.id === selectedGameId.value) ?? null : null,
+  selectedGameId.value
+    ? gamesWithColors.value.find((g) => g.id === selectedGameId.value) ?? null
+    : null,
 )
 
 const isCurrentMonth = computed(
@@ -48,7 +55,7 @@ const grid = computed(() =>
   buildMonthGrid(
     viewYear.value,
     viewMonth.value,
-    selectableGames.value,
+    visibleGames.value,
     selectedGameId.value ?? 'all',
     props.now,
   ),
@@ -76,6 +83,11 @@ const selectedDayCell = computed(() => {
   return grid.value.cells.find((c) => c.inMonth && c.key === selectedDayKey.value) ?? null
 })
 
+function completedGamesForCell(cell) {
+  if (!Array.isArray(cell?.perGame)) return []
+  return cell.perGame.filter((item) => item.status === 'done')
+}
+
 function formatDayLabel(dayKey) {
   if (!dayKey) return ''
   const [y, m, d] = dayKey.split('-').map(Number)
@@ -97,6 +109,13 @@ function cellAriaLabel(cell) {
     return `${dateText}, Future`
   }
   if (cell.status === 'future') return `${dateText}, Future`
+  if (useDots.value) {
+    const doneNames = completedGamesForCell(cell).map((g) => g.name)
+    if (doneNames.length > 0) {
+      return `${dateText}, completed: ${doneNames.join(', ')} — click for details`
+    }
+    return `${dateText}, none completed — click for details`
+  }
   return `${dateText}, ${cell.doneCount}/${cell.trackedCount} done — click for details`
 }
 
@@ -136,149 +155,88 @@ function handleBreakdownToggle(gameId) {
   emit('toggle-day', game, selectedDayKey.value)
 }
 
-function open(gameId = null) {
-  selectedGameId.value = gameId
-  viewYear.value = props.now.getFullYear()
-  viewMonth.value = props.now.getMonth()
+function selectTodayIfAll() {
+  if (selectedGameId.value !== null) return
   const firstGame = visibleGames.value[0]
-  selectedDayKey.value =
-    gameId === null && firstGame ? cycleKey(firstGame, props.now) : ''
-  dialogRef.value?.showModal()
+  if (firstGame && !selectedDayKey.value) {
+    selectedDayKey.value = cycleKey(firstGame, props.now)
+  }
 }
 
-// Top-layer exit animation fallback for browsers without overlay / discrete display transitions
-let supportsDisplayTransition
-function canTransitionDisplay() {
-  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition
-  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
-    return false
-  }
-  const probe = document.createElement('div')
-  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;'
-  document.body.appendChild(probe)
-  getComputedStyle(probe).display
-  probe.style.display = 'none'
-  supportsDisplayTransition = getComputedStyle(probe).display === 'block'
-  probe.remove()
-  return supportsDisplayTransition
-}
-
-function supportsTopLayerExit() {
-  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay())
-}
-
-async function close() {
-  const dialog = dialogRef.value
-  if (!dialog || !dialog.open) return
-
-  if (!supportsTopLayerExit()) {
-    dialog.setAttribute('data-closing', '')
-    const animations = dialog.getAnimations({ subtree: true })
-    if (animations.length > 0) {
-      await Promise.race([
-        Promise.allSettled(animations.map((a) => a.finished)),
-        new Promise((r) => setTimeout(r, 400)),
-      ])
-    }
-    if (!dialog.hasAttribute('data-closing')) return
-    dialog.removeAttribute('data-closing')
-  }
-
-  dialog.close()
-}
-
-let cleanupListeners = null
-
-onMounted(() => {
-  const dialog = dialogRef.value
-  if (!dialog) return
-
-  const cleanups = []
-
-  // Route native cancel (Esc / closedby light-dismiss) through exit animation fallback when needed
-  const onCancel = (event) => {
-    if (!supportsTopLayerExit()) {
-      event.preventDefault()
-      close()
-    }
-  }
-  dialog.addEventListener('cancel', onCancel)
-  cleanups.push(() => dialog.removeEventListener('cancel', onCancel))
-
-  // Light-dismiss fallback for browsers without <dialog closedby="any"> (e.g. Safari)
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    const onClick = (event) => {
-      if (event.target !== dialog) return
-      const rect = dialog.getBoundingClientRect()
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width
-      if (!inside) close()
-    }
-    dialog.addEventListener('click', onClick)
-    cleanups.push(() => dialog.removeEventListener('click', onClick))
-  }
-
-  cleanupListeners = () => {
-    for (const fn of cleanups) fn()
-  }
-})
-
-onBeforeUnmount(() => {
-  cleanupListeners?.()
-})
-
-defineExpose({ open })
+selectTodayIfAll()
 </script>
 
 <template>
-  <dialog
-    ref="dialogRef"
-    class="history-dialog"
-    closedby="any"
-    aria-labelledby="history-dialog-title"
-  >
-    <div class="sheet-grab" aria-hidden="true"></div>
+  <section id="history-section" class="history-section" aria-labelledby="history-heading">
+    <div class="history-top">
+      <div class="history-title-group">
+        <h2 id="history-heading">History</h2>
+        <div class="game-pills" role="group" aria-label="Filter history by game">
+          <button
+            type="button"
+            class="pill-btn"
+            :aria-pressed="selectedGameId === null"
+            @click="selectedGameId = null"
+          >
+            All games
+          </button>
+          <button
+            v-for="game in gamesWithColors"
+            :key="game.id"
+            type="button"
+            class="pill-btn"
+            :aria-pressed="selectedGameId === game.id"
+            @click="selectedGameId = game.id"
+          >
+            <span
+              class="pill-dot"
+              :style="{ backgroundColor: game.dotColor }"
+              aria-hidden="true"
+            ></span>
+            <span>{{ game.name }}</span>
+          </button>
+        </div>
+      </div>
 
-    <div class="dialog-header">
-      <h2 id="history-dialog-title">History</h2>
-      <button type="button" class="close-btn" aria-label="Close history" @click="close">
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
+      <div class="month-nav">
+        <button type="button" class="nav-btn" aria-label="Previous month" @click="prevMonth">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+        </button>
+        <span class="month-title">{{ monthLabel }}</span>
+        <button
+          type="button"
+          class="nav-btn"
+          aria-label="Next month"
+          :disabled="isCurrentMonth"
+          @click="nextMonth"
         >
-          <path d="M18 6 6 18M6 6l12 12" />
-        </svg>
-      </button>
-    </div>
-
-    <div class="game-pills" role="group" aria-label="Filter history by game">
-      <button
-        type="button"
-        class="pill-btn"
-        :aria-pressed="selectedGameId === null"
-        @click="selectedGameId = null"
-      >
-        All games
-      </button>
-      <button
-        v-for="game in selectableGames"
-        :key="game.id"
-        type="button"
-        class="pill-btn"
-        :aria-pressed="selectedGameId === game.id"
-        @click="selectedGameId = game.id"
-      >
-        {{ game.name }}
-      </button>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div v-if="perGameStats" class="stats-row">
@@ -291,7 +249,9 @@ defineExpose({ open })
         <span class="stat-label">Longest streak</span>
       </div>
       <div class="stat-box">
-        <span class="stat-value">{{ perGameStats.monthDone }}/{{ perGameStats.monthDone + perGameStats.monthMissed }}</span>
+        <span class="stat-value">
+          {{ perGameStats.monthDone }}/{{ perGameStats.monthDone + perGameStats.monthMissed }}
+        </span>
         <span class="stat-label">Month done</span>
       </div>
     </div>
@@ -309,46 +269,6 @@ defineExpose({ open })
         <span class="stat-value">{{ allGamesStats.trackedGames }}</span>
         <span class="stat-label">Games tracked</span>
       </div>
-    </div>
-
-    <div class="month-nav">
-      <button type="button" class="nav-btn" aria-label="Previous month" @click="prevMonth">
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="m15 18-6-6 6-6" />
-        </svg>
-      </button>
-      <span class="month-title">{{ monthLabel }}</span>
-      <button
-        type="button"
-        class="nav-btn"
-        aria-label="Next month"
-        :disabled="isCurrentMonth"
-        @click="nextMonth"
-      >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="m9 18 6-6-6-6" />
-        </svg>
-      </button>
     </div>
 
     <div class="calendar-weekdays" aria-hidden="true">
@@ -372,7 +292,26 @@ defineExpose({ open })
           @click="handleCellClick(cell)"
         >
           <span class="day-num">{{ cell.dayNum }}</span>
-          <span v-if="selectedGame" class="day-dot" aria-hidden="true"></span>
+
+          <span
+            v-if="selectedGame"
+            class="day-dot"
+            :style="
+              cell.status === 'done' ? { backgroundColor: selectedGame.dotColor } : undefined
+            "
+            aria-hidden="true"
+          ></span>
+
+          <span v-else-if="useDots" class="game-dots" aria-hidden="true">
+            <span
+              v-for="item in completedGamesForCell(cell)"
+              :key="item.id"
+              class="game-dot"
+              :style="{ backgroundColor: item.color }"
+              :title="item.name"
+            ></span>
+          </span>
+
           <span
             v-else-if="cell.trackedCount > 0 && cell.status !== 'future'"
             class="day-frac"
@@ -393,7 +332,14 @@ defineExpose({ open })
       </div>
       <ul role="list" class="breakdown-list">
         <li v-for="item in selectedDayCell.perGame" :key="item.id" class="breakdown-row">
-          <span class="breakdown-name">{{ item.name }}</span>
+          <span class="breakdown-game">
+            <span
+              class="pill-dot"
+              :style="{ backgroundColor: item.color }"
+              aria-hidden="true"
+            ></span>
+            <span class="breakdown-name">{{ item.name }}</span>
+          </span>
           <button
             type="button"
             class="btn btn-compact breakdown-toggle"
@@ -409,175 +355,76 @@ defineExpose({ open })
     </div>
 
     <div class="legend-row">
-      <span class="legend-item"><span class="legend-swatch is-done"></span>Done</span>
+      <template v-if="!selectedGame && useDots">
+        <span v-for="game in gamesWithColors" :key="game.id" class="legend-item">
+          <span
+            class="legend-dot"
+            :style="{ backgroundColor: game.dotColor }"
+            aria-hidden="true"
+          ></span>
+          {{ game.name }}
+        </span>
+      </template>
+      <span v-else class="legend-item"><span class="legend-swatch is-done"></span>Done</span>
       <span class="legend-item"><span class="legend-swatch is-missed"></span>Missed</span>
       <span class="legend-item"><span class="legend-swatch is-pending"></span>Today</span>
       <span class="legend-hint">
         {{ selectedGame ? 'Click any past day to toggle.' : 'Click a day to toggle games.' }}
       </span>
     </div>
-  </dialog>
+  </section>
 </template>
 
 <style scoped>
-.history-dialog {
-  width: min(calc(100vw - 1.5rem), 32rem);
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-  margin: auto;
-  padding: 1.25rem;
+.history-section {
+  margin-top: 1.25rem;
+  padding: 1.125rem;
   border-radius: 1rem;
   border: 1px solid var(--border);
   background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.36);
-
-  opacity: 0;
-  transition-property: opacity, transform, display, overlay;
-  transition-duration: 0.22s;
-  transition-timing-function: var(--ease-out);
-  transition-behavior: allow-discrete;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .history-dialog {
-    transform: translateY(12px) scale(0.98);
-  }
-}
-
-.history-dialog[open]:where(:not([data-closing])) {
-  display: flex;
-  flex-direction: column;
-  gap: 0.875rem;
-  opacity: 1;
-
-  @starting-style {
-    opacity: 0;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    transform: translateY(0) scale(1);
-
-    @starting-style {
-      transform: translateY(12px) scale(0.98);
-    }
-  }
-}
-
-.history-dialog[open][data-closing] {
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
 }
 
-.history-dialog::backdrop {
-  background-color: rgba(10, 10, 12, 0);
-  transition-property: background-color, display, overlay;
-  transition-duration: 0.22s;
-  transition-timing-function: var(--ease-out);
-  transition-behavior: allow-discrete;
-}
-
-.history-dialog[open]:where(:not([data-closing]))::backdrop {
-  background-color: rgba(10, 10, 12, 0.58);
-
-  @starting-style {
-    background-color: rgba(10, 10, 12, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .history-dialog,
-  .history-dialog::backdrop {
-    transition-duration: 0.1s;
-  }
-}
-
-.sheet-grab {
-  display: none;
-  width: 2.25rem;
-  height: 0.25rem;
-  border-radius: 999px;
-  background: var(--border);
-  margin: -0.25rem auto 0;
-}
-
-@media (max-width: 639px) {
-  .history-dialog {
-    position: fixed;
-    inset: auto 0 0 0;
-    width: 100%;
-    max-width: none;
-    max-height: 90dvh;
-    margin: 0;
-    border-radius: 1rem 1rem 0 0;
-    border-bottom: 0;
-    padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .history-dialog {
-      transform: translateY(100%);
-    }
-
-    .history-dialog[open]:where(:not([data-closing])) {
-      transform: translateY(0);
-
-      @starting-style {
-        transform: translateY(100%);
-      }
-    }
-  }
-
-  .sheet-grab {
-    display: block;
-  }
-}
-
-.dialog-header {
+.history-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem;
+}
+
+.history-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
 }
 
 h2 {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1rem;
   font-weight: 600;
-}
-
-.close-btn {
-  min-inline-size: 2.75rem;
-  min-block-size: 2.75rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: transparent;
-  color: var(--text-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-}
-
-.close-btn:hover {
-  background: var(--surface-raised);
-  color: var(--text);
 }
 
 .game-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.375rem;
 }
 
 .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   min-block-size: max(2rem, var(--target-size));
-  padding: 0.25rem 0.7rem;
+  padding: 0.25rem 0.65rem;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface-raised);
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.78rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -593,50 +440,31 @@ h2 {
   font-weight: 600;
 }
 
-.stats-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem;
-}
-
-.stat-box {
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-  padding: 0.625rem 0.75rem;
-  border-radius: 0.625rem;
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-}
-
-.stat-value {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.stat-label {
-  font-size: 0.72rem;
-  color: var(--text-muted);
+.pill-dot,
+.legend-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.38);
 }
 
 .month-nav {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
 }
 
 .month-title {
-  font-size: 0.9375rem;
+  min-width: 8.5rem;
+  text-align: center;
+  font-size: 0.875rem;
   font-weight: 600;
 }
 
 .nav-btn {
-  min-inline-size: max(2.25rem, var(--target-size));
-  min-block-size: max(2.25rem, var(--target-size));
+  min-inline-size: max(2rem, var(--target-size));
+  min-block-size: max(2rem, var(--target-size));
   border-radius: 0.5rem;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -653,6 +481,35 @@ h2 {
 .nav-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.stat-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stat-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .calendar-weekdays {
@@ -677,7 +534,7 @@ h2 {
 
 .day-cell {
   position: relative;
-  min-block-size: 2.85rem;
+  min-block-size: 3rem;
   min-inline-size: 0;
   padding: 0.25rem 0.125rem;
   border-radius: 0.5rem;
@@ -688,7 +545,7 @@ h2 {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.15rem;
+  gap: 0.25rem;
   cursor: pointer;
   transition:
     background-color 0.15s var(--ease-out),
@@ -713,10 +570,33 @@ h2 {
 }
 
 .day-dot {
-  width: 0.375rem;
-  height: 0.375rem;
+  width: 0.4375rem;
+  height: 0.4375rem;
   border-radius: 999px;
   background: transparent;
+}
+
+.day-cell.is-done .day-dot {
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.35);
+}
+
+.game-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  min-height: 0.45rem;
+  max-width: 100%;
+  padding-inline: 0.125rem;
+}
+
+.game-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.38);
 }
 
 .day-frac {
@@ -731,10 +611,6 @@ h2 {
 .day-cell.is-all-done {
   background: var(--done-bg);
   border-color: var(--done-border);
-}
-
-.day-cell.is-done .day-dot {
-  background: var(--done-text);
 }
 
 .day-cell.is-all-done .day-frac {
@@ -801,9 +677,9 @@ h2 {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 0.45rem;
 }
 
 .breakdown-row {
@@ -811,7 +687,18 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
   font-size: 0.8125rem;
+}
+
+.breakdown-game {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
 }
 
 .breakdown-name {
@@ -823,8 +710,9 @@ h2 {
 
 .breakdown-toggle {
   min-block-size: 2rem;
-  padding: 0.2rem 0.65rem;
+  padding: 0.2rem 0.6rem;
   font-size: 0.75rem;
+  flex-shrink: 0;
 }
 
 .breakdown-toggle.is-done {

@@ -1,11 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import AppHeader from '@/components/AppHeader.vue'
 import AutoCheckToast from '@/components/AutoCheckToast.vue'
 import GameCard from '@/components/GameCard.vue'
 import GameEditorDialog from '@/components/GameEditorDialog.vue'
-import HistoryDialog from '@/components/HistoryDialog.vue'
+import HistoryCalendar from '@/components/HistoryCalendar.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useGames } from '@/composables/useGames'
 import { useNow } from '@/composables/useNow'
@@ -36,7 +36,6 @@ const { now } = useNow()
 
 const sortMode = ref('manual')
 const editorRef = ref(null)
-const historyRef = ref(null)
 const toastRef = ref(null)
 const savingEditor = ref(false)
 const actionError = ref('')
@@ -160,8 +159,12 @@ function handleOpenCreate() {
   editorRef.value?.openForCreate()
 }
 
-function handleOpenHistory(game = null) {
-  historyRef.value?.open(game?.id ?? null)
+async function handleOpenHistory() {
+  if (sortMode.value === 'hidden') {
+    sortMode.value = 'manual'
+    await nextTick()
+  }
+  document.getElementById('history-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 async function handleToggleHistoryDay(game, dayKey) {
@@ -358,6 +361,12 @@ async function handleDelete({ id, done, fail }) {
               @toggle-hidden="handleToggleHidden"
             />
           </ul>
+
+          <HistoryCalendar
+            :games="games"
+            :now="now"
+            @toggle-day="handleToggleHistoryDay"
+          />
         </template>
       </template>
     </main>
@@ -367,13 +376,6 @@ async function handleDelete({ id, done, fail }) {
       :saving="savingEditor"
       @save="handleSave"
       @delete="handleDelete"
-    />
-
-    <HistoryDialog
-      ref="historyRef"
-      :games="games"
-      :now="now"
-      @toggle-day="handleToggleHistoryDay"
     />
 
     <AutoCheckToast ref="toastRef" />

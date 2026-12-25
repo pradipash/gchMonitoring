@@ -2,6 +2,39 @@ import { isDone, lastReset } from './reset.js'
 
 const DAY_MS = 86_400_000
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i
+
+export const MAX_DOT_GAMES = 5
+
+export const GAME_COLOR_PRESETS = [
+  { id: 'white', label: 'White', hex: '#f4f4f5' },
+  { id: 'blue', label: 'Blue', hex: '#38bdf8' },
+  { id: 'orange', label: 'Orange', hex: '#f97316' },
+  { id: 'emerald', label: 'Green', hex: '#34d399' },
+  { id: 'purple', label: 'Purple', hex: '#a855f7' },
+  { id: 'pink', label: 'Pink', hex: '#f472b6' },
+  { id: 'yellow', label: 'Yellow', hex: '#facc15' },
+  { id: 'red', label: 'Red', hex: '#f87171' },
+]
+
+const FALLBACK_COLORS = ['#a855f7', '#f472b6', '#facc15', '#f87171', '#38bdf8', '#f97316']
+
+/**
+ * Return the calendar dot hex color for a game, using its saved `color` or a built-in default.
+ */
+export function getGameColor(game, index = 0) {
+  const custom = typeof game?.color === 'string' ? game.color.trim() : ''
+  if (HEX_COLOR_RE.test(custom)) return custom
+
+  const id = String(game?.id ?? '').toLowerCase()
+  const name = String(game?.name ?? '').toLowerCase()
+  if (id === 'ak' || name.includes('arknights')) return '#38bdf8'
+  if (id === 'zzz' || name.includes('zenless')) return '#f97316'
+  if (id === 'ba' || name.includes('blue archive')) return '#f4f4f5'
+  if (id === 'gfl2' || name.includes('frontline 2') || name.includes('gfl2')) return '#34d399'
+
+  return FALLBACK_COLORS[Math.abs(index) % FALLBACK_COLORS.length]
+}
 
 function formatUtcDateKey(date) {
   const y = date.getUTCFullYear()
@@ -169,8 +202,9 @@ export function buildMonthGrid(year, monthIndex, games, selectedGameId = 'all', 
   }
 
   // All-games aggregate mode
-  const gameMeta = visibleGames.map((g) => ({
+  const gameMeta = visibleGames.map((g, idx) => ({
     game: g,
+    color: getGameColor(g, idx),
     completed: getCompletedDaySet(g, now),
     today: cycleKey(g, now),
     since: effectiveTrackingSince(g, now),
@@ -222,6 +256,7 @@ export function buildMonthGrid(year, monthIndex, games, selectedGameId = 'all', 
       perGame.push({
         id: m.game.id,
         name: m.game.name,
+        color: m.color,
         status: gStatus,
         editable: key <= m.today,
       })
