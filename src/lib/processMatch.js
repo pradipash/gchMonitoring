@@ -1,6 +1,8 @@
-import { isDone } from './reset.js'
+import { cycleKey, getCompletedDaySet } from './history.js'
+import { isDone, lastReset } from './reset.js'
 
 export const AUTO_CHECK_HOLD_MS = 60_000
+export const SESSION_LOOKBACK_MS = 72 * 60 * 60 * 1000
 
 export const IGNORED_TITLE_PROCESSES = new Set([
   'chrome',
@@ -132,4 +134,83 @@ export function findAutoCheckCandidates(
   }
 
   return candidates
+}
+
+/**
+ * Match persisted `>= holdMs` watcher sessions against:
+ * 1. The current reset cycle (`currentCycle`) — games played earlier today while the web tab was closed.
+ * 2. Past reset cycles within `maxLookbackMs` (`pastCycleBackfills`) — missed days in `completedDays` to backfill.
+ */
+export function findLoggedSessionCandidates(
+  games,
+  recentSessions,
+  {
+    now = new Date(),
+    holdMs = AUTO_CHECK_HOLD_MS,
+    maxLookbackMs = SESSION_LOOKBACK_MS,
+    suppressedResetByGameId = {},
+    suppressedDayKeys = {},
+  } = {},
+) {
+  if (!Array.isArray(games) || !Array.isArray(recentSessions) || recentSessions.length === 0) {
+    return { currentCycle: [], pastCycleBackfills: [] }
+  }
+
+  const nowDate = now instanceof Date ? now : new Date(now)
+  const nowMs = nowDate.getTime()
+  const cutoffMs = nowMs - maxLookbackMs
+  const currentCycle = []
+  const pastCycleBackfills = []
+
+  for (const game of games) {
+    if (!game?.id || game.hidden) continue
+
+    const currentResetMs = lastReset(game, nowDate).getTime()
+    const todayKey = cycleKey(game, nowDate)
+    const completedSet = getCompletedDaySet(game, nowDate)
+    const alreadyDoneToday = isDone(game, nowDate)
+    const suppressedUntilMs = suppressedResetByGameId[game.id]
+    const isCurrentSuppressed =
+      typeof suppressedUntilMs === 'number' && nowMs < suppressedUntilMs
+
+    let bestCurrent = null
+    const bestPastByDay = new Map()
+
+    for (const session of recentSessions) {
+      if (!session || (session.runningMs ?? 0) < holdMs) continue
+      const lastSeenAt = Number(session.lastSeenAt)
+      if (!Number.isFinite(lastSeenAt) || lastSeenAt < cutoffMs || lastSeenAt > nowMs + 60_000) {
+        continue
+      }
+      if (!entryMatchesGame(game, session)) continue
+
+      if (lastSeenAt >= currentResetMs) {
+        if (!alreadyDoneToday && !isCurrentSuppressed) {
+          if (!bestCurrent || lastSeenAt > bestCurrent.lastSeenAt) {
+            bestCurrent = session
+          }
+        }
+      } else {
+        const dayKey = cycleKey(game, new Date(lastSeenAt))
+        if (dayKey >= todayKey) continue
+        if (completedSet.has(dayKey)) continue
+        const suppressKey = `${game.id}:${dayKey}`
+        if (suppressedDayKeys[suppressKey]) continue
+
+        const existing = bestPastByDay.get(dayKey)
+        if (!existing || lastSeenAt > existing.lastSeenAt) {
+          bestPastByDay.set(dayKey, session)
+        }
+      }
+    }
+
+    if (bestCurrent) {
+      currentCycle.push({ game, session: bestCurrent })
+    }
+    for (const [dayKey, session] of bestPastByDay.entries()) {
+      pastCycleBackfills.push({ game, dayKey, session })
+    }
+  }
+
+  return { currentCycle, pastCycleBackfills }
 }

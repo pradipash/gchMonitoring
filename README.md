@@ -11,8 +11,9 @@ Live app: <https://pradipash.github.io/gchMonitoring/>
 - **In-app game editor**: Add, edit, or delete games, change server reset time/timezone, customize icons, and configure per-game reminder lead time.
 - **Custom ordering & sorting**: Drag games by their handle to reorder (synced across devices), or switch to **Soonest reset** to see uncompleted games due soonest first.
 - **Theme toggle**: Follows your OS light/dark preference by default, with a manual System / Light / Dark override per device.
-- **Discord reminders**: A Cloudflare Worker cron trigger (`*/10 * * * *`) checks every 10 minutes and sends one grouped Discord message per reset window for games you haven't finished yet (free tier, no credit card required).
-- **PC auto-check (optional)**: Run the Windows system-tray watcher (`dist-watcher\GachaWatcher.exe` via `npm run build:watcher`, or `npm run watch`) on your PC and turn on **Auto-check** in the header menu so the open web tab automatically marks games Done after ~1 minute of running and shows an in-site toast (with Undo).
+- **History calendar & login streaks**: Tracks completed and missed daily reset cycles in each game's server timezone, shows active streak badges on game cards, and provides an interactive monthly calendar modal (All games + per-game views) where past days can be manually toggled.
+- **Discord reminders**: A Cloudflare Worker cron trigger (`*/10 * * * *`) checks every 10 minutes and sends one grouped Discord message per reset window for games you haven't finished yet, optionally pinging a Discord role (`DISCORD_ROLE_ID`) for a persistent numbered notification badge.
+- **PC auto-check & offline catch-up (optional)**: Run the Windows system-tray watcher (`dist-watcher\GachaWatcher.exe` via `npm run build:watcher`, or `npm run watch`) on your PC and turn on **Auto-check** in the header menu. Sessions lasting `>= 1 min` are logged to `%LOCALAPPDATA%\GachaResetWatcher\sessions.json` (72h retention) so games played while the browser tab was closed are automatically checked and backfilled the next time you open the site.
 
 ## First-Time Setup
 
@@ -36,6 +37,7 @@ npx wrangler deploy
 npx wrangler secret put FIREBASE_SERVICE_ACCOUNT   # paste the entire downloaded .json contents
 npx wrangler secret put DISCORD_WEBHOOK_URL        # paste the Discord webhook URL
 npx wrangler secret put OWNER_UID                  # paste Your UID
+npx wrangler secret put DISCORD_ROLE_ID            # optional: Discord Role ID to ping for persistent badge
 ```
 
 You can test the trigger immediately from **Cloudflare Dashboard → Workers & Pages → `gch-monitoring-remind` → Triggers → Test**, or locally with `npx wrangler dev --test-scheduled`.

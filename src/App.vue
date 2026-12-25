@@ -5,10 +5,12 @@ import AppHeader from '@/components/AppHeader.vue'
 import AutoCheckToast from '@/components/AutoCheckToast.vue'
 import GameCard from '@/components/GameCard.vue'
 import GameEditorDialog from '@/components/GameEditorDialog.vue'
+import HistoryDialog from '@/components/HistoryDialog.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useGames } from '@/composables/useGames'
 import { useNow } from '@/composables/useNow'
 import { useProcessWatcher } from '@/composables/useProcessWatcher'
+import { cycleKey } from '@/lib/history'
 import { isDone, msUntilReset } from '@/lib/reset'
 
 const { user, authReady, authError, signingIn, signIn, signOut } = useAuth()
@@ -22,6 +24,8 @@ const {
   toggleDone,
   markDone,
   markNotDone,
+  toggleHistoryDay,
+  markHistoryDay,
   toggleMute,
   toggleHidden,
   saveGame,
@@ -32,6 +36,7 @@ const { now } = useNow()
 
 const sortMode = ref('manual')
 const editorRef = ref(null)
+const historyRef = ref(null)
 const toastRef = ref(null)
 const savingEditor = ref(false)
 const actionError = ref('')
@@ -46,21 +51,43 @@ const {
   setEnabled: setWatcherEnabled,
   setBrowserNotifEnabled,
   suppressForCycle,
+  suppressHistoryDay,
 } = useProcessWatcher({
   games,
   now,
   onAutoCheck: async (game, entry) => {
     await markDone(game, now.value)
-    const detectedLabel =
-      entry.title && entry.title.toLowerCase() !== entry.process.toLowerCase()
-        ? entry.title
-        : entry.process
+    let detail
+    if (entry.fromLog && entry.lastSeenAt) {
+      const timeStr = new Date(entry.lastSeenAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      detail = `Played earlier at ${timeStr}`
+    } else {
+      const detectedLabel =
+        entry.title && entry.title.toLowerCase() !== entry.process.toLowerCase()
+          ? entry.title
+          : entry.process
+      detail = `Detected ${detectedLabel}`
+    }
     toastRef.value?.pushToast({
       title: `${game.name} auto-checked`,
-      detail: `Detected ${detectedLabel}`,
+      detail,
       onUndo: async () => {
         suppressForCycle(game, now.value)
-        await markNotDone(game)
+        await markNotDone(game, now.value)
+      },
+    })
+  },
+  onBackfillHistory: async (game, dayKey) => {
+    await markHistoryDay(game, dayKey, now.value)
+    toastRef.value?.pushToast({
+      title: `${game.name} history updated`,
+      detail: `Logged on ${dayKey}`,
+      onUndo: async () => {
+        suppressHistoryDay(game, dayKey, now.value)
+        await toggleHistoryDay(game, dayKey, now.value)
       },
     })
   },
@@ -133,6 +160,29 @@ function handleOpenCreate() {
   editorRef.value?.openForCreate()
 }
 
+function handleOpenHistory(game = null) {
+  historyRef.value?.open(game?.id ?? null)
+}
+
+async function handleToggleHistoryDay(game, dayKey) {
+  actionError.value = ''
+  const currentKey = cycleKey(game, now.value)
+  const existing = Array.isArray(game.completedDays) ? game.completedDays : []
+  const wasDone = existing.includes(dayKey) || (dayKey === currentKey && isDone(game, now.value))
+  try {
+    await toggleHistoryDay(game, dayKey, now.value)
+    if (wasDone) {
+      if (dayKey === currentKey) {
+        suppressForCycle(game, now.value)
+      } else {
+        suppressHistoryDay(game, dayKey, now.value)
+      }
+    }
+  } catch (err) {
+    actionError.value = err?.message || 'Could not update history.'
+  }
+}
+
 function handleOpenEdit(game) {
   editorRef.value?.openForEdit(game)
 }
@@ -185,6 +235,7 @@ async function handleDelete({ id, done, fail }) {
       @sign-in="signIn"
       @sign-out="signOut"
       @add-game="handleOpenCreate"
+      @open-history="handleOpenHistory()"
       @toggle-watcher="setWatcherEnabled"
       @toggle-browser-notif="setBrowserNotifEnabled"
     />
@@ -316,6 +367,13 @@ async function handleDelete({ id, done, fail }) {
       :saving="savingEditor"
       @save="handleSave"
       @delete="handleDelete"
+    />
+
+    <HistoryDialog
+      ref="historyRef"
+      :games="games"
+      :now="now"
+      @toggle-day="handleToggleHistoryDay"
     />
 
     <AutoCheckToast ref="toastRef" />

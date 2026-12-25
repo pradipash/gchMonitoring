@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { cert, initializeApp } from 'firebase-admin/app'
 import { getFirestore, Timestamp } from 'firebase-admin/firestore'
-import { findDueGames, formatDiscordMessage } from '../src/lib/remind.js'
+import { findDueGames, formatDiscordPayload } from '../src/lib/remind.js'
 import { nextReset } from '../src/lib/reset.js'
 
-async function postToDiscord(webhookUrl, content) {
+async function postToDiscord(webhookUrl, payload) {
   const res = await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(payload),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
@@ -37,7 +37,7 @@ async function main() {
     const due = findDueGames(raw, now)
     console.log(`[fixture] Evaluated ${raw.length} games at ${now.toISOString()}: ${due.length} due.`)
     if (due.length > 0) {
-      console.log(formatDiscordMessage(due, now))
+      console.log(formatDiscordPayload(due, now, { roleId: process.env.DISCORD_ROLE_ID }).content)
     }
     return
   }
@@ -72,14 +72,14 @@ async function main() {
     return
   }
 
-  const message = formatDiscordMessage(dueData, now)
+  const payload = formatDiscordPayload(dueData, now, { roleId: process.env.DISCORD_ROLE_ID })
   if (args.dryRun) {
     console.log('[dry-run] Would send Discord reminder:')
-    console.log(message)
+    console.log(JSON.stringify(payload, null, 2))
     return
   }
 
-  await postToDiscord(webhookUrl, message)
+  await postToDiscord(webhookUrl, payload)
 
   const entryById = new Map(entries.map((e) => [e.data.id, e]))
   await Promise.all(

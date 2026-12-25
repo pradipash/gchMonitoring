@@ -13,6 +13,8 @@ export const DEFAULT_GAMES = [
     remindersEnabled: true,
     hidden: false,
     order: 0,
+    completedDays: [],
+    trackingSince: null,
   },
   {
     id: 'zzz',
@@ -26,6 +28,8 @@ export const DEFAULT_GAMES = [
     remindersEnabled: true,
     hidden: false,
     order: 1,
+    completedDays: [],
+    trackingSince: null,
   },
   {
     id: 'ak',
@@ -39,6 +43,8 @@ export const DEFAULT_GAMES = [
     remindersEnabled: true,
     hidden: false,
     order: 2,
+    completedDays: [],
+    trackingSince: null,
   },
   {
     id: 'gfl2',
@@ -52,5 +58,7 @@ export const DEFAULT_GAMES = [
     remindersEnabled: true,
     hidden: false,
     order: 3,
+    completedDays: [],
+    trackingSince: null,
   },
 ]

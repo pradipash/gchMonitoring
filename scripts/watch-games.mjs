@@ -8,6 +8,30 @@ const execFileAsync = promisify(execFile)
 
 export const DEFAULT_PORT = 41937
 export const POLL_INTERVAL_MS = 5000
+export const DEFAULT_HOLD_MS = 60_000
+export const SESSION_RETENTION_MS = 72 * 60 * 60 * 1000
+
+const IGNORED_LOG_PROCESSES = new Set([
+  'idle',
+  'system',
+  'registry',
+  'smss',
+  'csrss',
+  'wininit',
+  'services',
+  'lsass',
+  'svchost',
+  'fontdrvhost',
+  'dwm',
+  'conhost',
+  'runtimebroker',
+  'searchhost',
+  'sihost',
+  'taskhostw',
+  'ctfmon',
+  'audiodg',
+  'memory compression',
+])
 
 const ALLOWED_ORIGINS = new Set([
   'https://pradipash.github.io',
@@ -62,6 +86,61 @@ export function updateTrackedEntries(trackerMap, rawProcesses, nowMs = Date.now(
   return entries
 }
 
+/**
+ * Maintain a rolling log of >= holdMs process sessions with retentionMs TTL.
+ */
+export function updateSessionLog(
+  sessionMap,
+  entries,
+  nowMs = Date.now(),
+  { holdMs = DEFAULT_HOLD_MS, retentionMs = SESSION_RETENTION_MS } = {},
+) {
+  for (const [key, session] of sessionMap.entries()) {
+    if (nowMs - session.lastSeenAt > retentionMs) {
+      sessionMap.delete(key)
+    }
+  }
+
+  for (const entry of entries ?? []) {
+    const runningMs = Number(entry?.runningMs ?? 0)
+    if (runningMs < holdMs) continue
+
+    const proc = String(entry?.process ?? '').trim()
+    const title = String(entry?.title ?? '').trim()
+    if (!proc) continue
+    if (IGNORED_LOG_PROCESSES.has(proc.toLowerCase().replace(/\.exe$/, ''))) continue
+
+    const firstSeenAt = Math.max(0, nowMs - runningMs)
+    const baseKey = entryKey(proc, title)
+
+    let matchedKey = null
+    for (const [key, existing] of sessionMap.entries()) {
+      if (!key.startsWith(`${baseKey}::`)) continue
+      if (Math.abs(existing.firstSeenAt - firstSeenAt) <= 10_000 || nowMs - existing.lastSeenAt <= 120_000) {
+        matchedKey = key
+        break
+      }
+    }
+
+    if (matchedKey) {
+      const existing = sessionMap.get(matchedKey)
+      existing.lastSeenAt = nowMs
+      existing.runningMs = Math.max(existing.runningMs, runningMs)
+    } else {
+      const sessionKey = `${baseKey}::${firstSeenAt}`
+      sessionMap.set(sessionKey, {
+        process: proc,
+        title,
+        firstSeenAt,
+        lastSeenAt: nowMs,
+        runningMs,
+      })
+    }
+  }
+
+  return Array.from(sessionMap.values()).sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+}
+
 async function pollWindowsProcesses() {
   const { stdout } = await execFileAsync(
     'powershell.exe',
@@ -74,14 +153,24 @@ async function pollWindowsProcesses() {
   return Array.isArray(parsed) ? parsed : [parsed]
 }
 
-function readMockEntries(mockPath) {
+function readMockStatus(mockPath) {
   const parsed = JSON.parse(readFileSync(mockPath, 'utf8'))
-  const list = Array.isArray(parsed) ? parsed : (parsed?.entries ?? [])
-  return list.map((item) => ({
-    process: String(item.process ?? item.ProcessName ?? ''),
-    title: String(item.title ?? item.MainWindowTitle ?? ''),
-    runningMs: Number(item.runningMs ?? 0),
-  }))
+  const rawEntries = Array.isArray(parsed) ? parsed : (parsed?.entries ?? [])
+  const rawSessions = Array.isArray(parsed?.recentSessions) ? parsed.recentSessions : []
+  return {
+    entries: rawEntries.map((item) => ({
+      process: String(item.process ?? item.ProcessName ?? ''),
+      title: String(item.title ?? item.MainWindowTitle ?? ''),
+      runningMs: Number(item.runningMs ?? 0),
+    })),
+    recentSessions: rawSessions.map((item) => ({
+      process: String(item.process ?? ''),
+      title: String(item.title ?? ''),
+      firstSeenAt: Number(item.firstSeenAt ?? 0),
+      lastSeenAt: Number(item.lastSeenAt ?? 0),
+      runningMs: Number(item.runningMs ?? 0),
+    })),
+  }
 }
 
 function parseArgs(argv) {
@@ -113,17 +202,22 @@ function applyCorsHeaders(req, res) {
 function startServer() {
   const args = parseArgs(process.argv.slice(2))
   const trackerMap = new Map()
+  const sessionMap = new Map()
   let latestEntries = []
+  let latestSessions = []
 
   async function refresh() {
     const nowMs = Date.now()
     if (args.mock) {
-      latestEntries = readMockEntries(args.mock)
+      const mock = readMockStatus(args.mock)
+      latestEntries = mock.entries
+      latestSessions = mock.recentSessions
       return
     }
     try {
       const raw = await pollWindowsProcesses()
       latestEntries = updateTrackedEntries(trackerMap, raw, nowMs)
+      latestSessions = updateSessionLog(sessionMap, latestEntries, nowMs)
     } catch (err) {
       console.error('[watch-games] Failed to poll processes:', err.message)
     }
@@ -147,12 +241,21 @@ function startServer() {
     }
 
     if (req.method === 'GET' && url.pathname === '/status') {
-      const entries = args.mock ? readMockEntries(args.mock) : latestEntries
+      const status = args.mock
+        ? readMockStatus(args.mock)
+        : { entries: latestEntries, recentSessions: latestSessions }
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
       })
-      res.end(JSON.stringify({ ok: true, now: Date.now(), entries }))
+      res.end(
+        JSON.stringify({
+          ok: true,
+          now: Date.now(),
+          entries: status.entries,
+          recentSessions: status.recentSessions,
+        }),
+      )
       return
     }
 

@@ -86,13 +86,17 @@ describe('Cloudflare Worker reminder', () => {
       }),
       OWNER_UID: 'uid-1',
       DISCORD_WEBHOOK_URL: 'https://discord.example/webhook',
+      DISCORD_ROLE_ID: '1585989096554238083',
     }
 
     const result = await runReminderCheck(env, new Date('2026-11-15T09:30:00Z'))
     expect(result).toEqual({ checked: 1, reminded: ['ak'] })
 
     const discordCall = fetchMock.mock.calls.find(([u]) => u === 'https://discord.example/webhook')
-    expect(JSON.parse(discordCall[1].body).content).toContain('**Arknights** (EN) — resets in **1h 30m**')
+    const discordBody = JSON.parse(discordCall[1].body)
+    expect(discordBody.content).toContain('<@&1585989096554238083>')
+    expect(discordBody.content).toContain('**Arknights** (EN) — resets in **1h 30m**')
+    expect(discordBody.allowed_mentions).toEqual({ roles: ['1585989096554238083'] })
 
     const patchCall = fetchMock.mock.calls.find(([u]) => u.includes('updateMask.fieldPaths=lastRemindedFor'))
     expect(JSON.parse(patchCall[1].body)).toEqual({

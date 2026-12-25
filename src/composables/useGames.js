@@ -1,5 +1,7 @@
 import {
   addDoc,
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -16,6 +18,7 @@ import { computed, ref, watch } from 'vue'
 import { db } from '@/firebase'
 import { DEFAULT_GAMES } from '@/lib/defaultGames'
 import { normalizeGamePayload } from '@/lib/gamePayload'
+import { cycleKey } from '@/lib/history'
 import { isDone } from '@/lib/reset'
 
 const GUEST_STORAGE_KEY = 'gch-guest-games'
@@ -25,6 +28,8 @@ function buildDefaultGuestGames() {
     ...g,
     lastDoneAt: null,
     lastRemindedFor: null,
+    completedDays: [],
+    trackingSince: null,
   }))
 }
 
@@ -39,6 +44,8 @@ function loadGuestGames() {
       order: g.order ?? idx,
       hidden: Boolean(g.hidden),
       remindersEnabled: g.remindersEnabled ?? true,
+      completedDays: Array.isArray(g.completedDays) ? g.completedDays : [],
+      trackingSince: typeof g.trackingSince === 'string' ? g.trackingSince : null,
       iconUrl:
         typeof g.iconUrl === 'string'
           ? g.iconUrl.replace(/\/icons\/ba\.svg$/, '/icons/ba.png')
@@ -160,17 +167,34 @@ export function useGames(userRef) {
   async function setDoneState(game, nextDone, now = new Date()) {
     if (!game?.id) return
     const uid = userRef.value?.uid
+    const key = cycleKey(game, now)
 
     if (!uid) {
-      updateGuestGame(game.id, {
+      const existing = Array.isArray(game.completedDays) ? game.completedDays : []
+      const nextDays = nextDone
+        ? existing.includes(key)
+          ? existing
+          : [...existing, key]
+        : existing.filter((d) => d !== key)
+      const patch = {
         lastDoneAt: nextDone ? now.toISOString() : null,
-      })
+        completedDays: nextDays,
+      }
+      if (nextDone && (!game.trackingSince || key < game.trackingSince)) {
+        patch.trackingSince = key
+      }
+      updateGuestGame(game.id, patch)
       return
     }
 
-    await updateDoc(doc(db, 'users', uid, 'games', game.id), {
+    const patch = {
       lastDoneAt: nextDone ? serverTimestamp() : null,
-    })
+      completedDays: nextDone ? arrayUnion(key) : arrayRemove(key),
+    }
+    if (nextDone && (!game.trackingSince || key < game.trackingSince)) {
+      patch.trackingSince = key
+    }
+    await updateDoc(doc(db, 'users', uid, 'games', game.id), patch)
   }
 
   async function toggleDone(game, now = new Date()) {
@@ -183,9 +207,76 @@ export function useGames(userRef) {
     await setDoneState(game, true, now)
   }
 
-  async function markNotDone(game) {
+  async function markNotDone(game, now = new Date()) {
     if (!game?.id) return
-    await setDoneState(game, false)
+    await setDoneState(game, false, now)
+  }
+
+  async function toggleHistoryDay(game, dayKey, now = new Date()) {
+    if (!game?.id || !dayKey) return
+    const currentKey = cycleKey(game, now)
+    const existing = Array.isArray(game.completedDays) ? game.completedDays : []
+    const wasDone = existing.includes(dayKey) || (dayKey === currentKey && isDone(game, now))
+
+    if (dayKey === currentKey) {
+      await setDoneState(game, !wasDone, now)
+      return
+    }
+
+    const nextDone = !wasDone
+    const uid = userRef.value?.uid
+
+    if (!uid) {
+      const nextDays = nextDone
+        ? existing.includes(dayKey)
+          ? existing
+          : [...existing, dayKey]
+        : existing.filter((d) => d !== dayKey)
+      const patch = { completedDays: nextDays }
+      if (nextDone && (!game.trackingSince || dayKey < game.trackingSince)) {
+        patch.trackingSince = dayKey
+      }
+      updateGuestGame(game.id, patch)
+      return
+    }
+
+    const patch = {
+      completedDays: nextDone ? arrayUnion(dayKey) : arrayRemove(dayKey),
+    }
+    if (nextDone && (!game.trackingSince || dayKey < game.trackingSince)) {
+      patch.trackingSince = dayKey
+    }
+    await updateDoc(doc(db, 'users', uid, 'games', game.id), patch)
+  }
+
+  async function markHistoryDay(game, dayKey, now = new Date()) {
+    if (!game?.id || !dayKey) return
+    const currentKey = cycleKey(game, now)
+    const existing = Array.isArray(game.completedDays) ? game.completedDays : []
+    if (existing.includes(dayKey) || (dayKey === currentKey && isDone(game, now))) {
+      return
+    }
+
+    if (dayKey === currentKey) {
+      await setDoneState(game, true, now)
+      return
+    }
+
+    const uid = userRef.value?.uid
+    if (!uid) {
+      const patch = { completedDays: [...existing, dayKey] }
+      if (!game.trackingSince || dayKey < game.trackingSince) {
+        patch.trackingSince = dayKey
+      }
+      updateGuestGame(game.id, patch)
+      return
+    }
+
+    const patch = { completedDays: arrayUnion(dayKey) }
+    if (!game.trackingSince || dayKey < game.trackingSince) {
+      patch.trackingSince = dayKey
+    }
+    await updateDoc(doc(db, 'users', uid, 'games', game.id), patch)
   }
 
   async function toggleMute(game) {
@@ -235,6 +326,8 @@ export function useGames(userRef) {
             order: maxOrder + 1,
             lastDoneAt: null,
             lastRemindedFor: null,
+            completedDays: [],
+            trackingSince: cycleKey(payload, new Date()),
           },
         ]
         saveGuestGames(games.value)
@@ -252,6 +345,8 @@ export function useGames(userRef) {
         order: maxOrder + 1,
         lastDoneAt: null,
         lastRemindedFor: null,
+        completedDays: [],
+        trackingSince: cycleKey(payload, new Date()),
       })
     }
   }
@@ -302,6 +397,8 @@ export function useGames(userRef) {
     toggleDone,
     markDone,
     markNotDone,
+    toggleHistoryDay,
+    markHistoryDay,
     toggleMute,
     toggleHidden,
     saveGame,

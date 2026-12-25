@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { findAutoCheckCandidates, matchRunningGame } from './processMatch.js'
+import {
+  findAutoCheckCandidates,
+  findLoggedSessionCandidates,
+  matchRunningGame,
+} from './processMatch.js'
 
 describe('processMatch', () => {
   const games = [
@@ -85,5 +89,53 @@ describe('processMatch', () => {
       },
     })
     expect(afterResult.map((c) => c.game.id)).toEqual(['ba'])
+  })
+
+  it('finds current-cycle and past-cycle backfill candidates from recentSessions', () => {
+    // BA resets at 04:00 UTC+9 = 19:00 UTC previous day.
+    // At 2026-11-22T10:00:00Z, current BA cycle started at 2026-11-21T19:00:00Z (cycleKey: 2026-11-22).
+    // Previous BA cycle was 2026-11-20T19:00:00Z..2026-11-21T19:00:00Z (cycleKey: 2026-11-21).
+    const now = new Date('2026-11-22T10:00:00Z')
+    const recentSessions = [
+      // BA played earlier in the current cycle (already closed)
+      {
+        process: 'BlueArchive',
+        title: 'Blue Archive',
+        firstSeenAt: Date.parse('2026-11-22T01:00:00Z'),
+        lastSeenAt: Date.parse('2026-11-22T01:15:00Z'),
+        runningMs: 900_000,
+      },
+      // ZZZ played yesterday (before current cycle reset at 2026-11-21T20:00:00Z) -> backfill 2026-11-21
+      {
+        process: 'ZenlessZoneZero',
+        title: 'ZenlessZoneZero',
+        firstSeenAt: Date.parse('2026-11-21T12:00:00Z'),
+        lastSeenAt: Date.parse('2026-11-21T12:10:00Z'),
+        runningMs: 600_000,
+      },
+      // AK played for only 30s -> ignored
+      {
+        process: 'crosvm',
+        title: 'Arknights',
+        firstSeenAt: Date.parse('2026-11-22T08:00:00Z'),
+        lastSeenAt: Date.parse('2026-11-22T08:00:30Z'),
+        runningMs: 30_000,
+      },
+    ]
+
+    const res = findLoggedSessionCandidates(games, recentSessions, { now })
+    expect(res.currentCycle.map((c) => c.game.id)).toEqual(['ba'])
+    expect(res.pastCycleBackfills.map((c) => ({ id: c.game.id, dayKey: c.dayKey }))).toEqual([
+      { id: 'zzz', dayKey: '2026-11-21' },
+    ])
+
+    // Respects suppression for both current cycle and past-day backfills
+    const suppressed = findLoggedSessionCandidates(games, recentSessions, {
+      now,
+      suppressedResetByGameId: { ba: Date.parse('2026-11-22T19:00:00Z') },
+      suppressedDayKeys: { 'zzz:2026-11-21': Date.parse('2026-11-26T00:00:00Z') },
+    })
+    expect(suppressed.currentCycle).toEqual([])
+    expect(suppressed.pastCycleBackfills).toEqual([])
   })
 })

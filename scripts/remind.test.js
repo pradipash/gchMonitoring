@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findDueGames, formatDiscordMessage } from '../src/lib/remind.js'
+import { findDueGames, formatDiscordMessage, formatDiscordPayload, parseRoleId } from '../src/lib/remind.js'
 
 describe('reminder selection and dedupe', () => {
   const now = new Date('2026-11-15T09:30:00Z')
@@ -72,5 +72,12 @@ describe('reminder selection and dedupe', () => {
     const due = findDueGames(games, now)
     expect(due.map((g) => g.id)).toEqual(['ak'])
     expect(formatDiscordMessage(due, now)).toContain('**Arknights** (EN) — resets in **1h 30m**')
+
+    expect(parseRoleId('<@&1585989096554238083>')).toBe('1585989096554238083')
+    expect(parseRoleId('not-a-role')).toBeNull()
+    expect(formatDiscordPayload(due, now, { roleId: '1585989096554238083' })).toEqual({
+      content: expect.stringContaining('<@&1585989096554238083>'),
+      allowed_mentions: { roles: ['1585989096554238083'] },
+    })
   })
 })

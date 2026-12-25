@@ -1,12 +1,55 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { findAutoCheckCandidates, matchRunningGame } from '@/lib/processMatch'
+import {
+  findAutoCheckCandidates,
+  findLoggedSessionCandidates,
+  matchRunningGame,
+} from '@/lib/processMatch'
 import { isDone, nextReset } from '@/lib/reset'
 
 const WATCHER_URL = 'http://127.0.0.1:41937/status'
 const ENABLED_STORAGE_KEY = 'gch-watcher-enabled'
 const NOTIF_STORAGE_KEY = 'gch-browser-notif-enabled'
+const SUPPRESSED_STORAGE_KEY = 'gch-watcher-suppressed'
+const DAY_SUPPRESSION_TTL_MS = 96 * 60 * 60 * 1000
 const ACTIVE_POLL_MS = 5000
 const OFFLINE_BACKOFF_MS = 15_000
+
+function loadSuppressions(nowMs = Date.now()) {
+  try {
+    const raw = localStorage.getItem(SUPPRESSED_STORAGE_KEY)
+    if (!raw) return { resets: {}, days: {} }
+    const parsed = JSON.parse(raw)
+    const resets = {}
+    const days = {}
+    for (const [k, v] of Object.entries(parsed?.resets ?? {})) {
+      if (typeof v === 'number' && v > nowMs) resets[k] = v
+    }
+    for (const [k, v] of Object.entries(parsed?.days ?? {})) {
+      if (typeof v === 'number' && v > nowMs) days[k] = v
+    }
+    return { resets, days }
+  } catch {
+    return { resets: {}, days: {} }
+  }
+}
+
+function saveSuppressions(state, nowMs = Date.now()) {
+  try {
+    const resets = {}
+    const days = {}
+    for (const [k, v] of Object.entries(state.resets)) {
+      if (typeof v === 'number' && v > nowMs) resets[k] = v
+    }
+    for (const [k, v] of Object.entries(state.days)) {
+      if (typeof v === 'number' && v > nowMs) days[k] = v
+    }
+    state.resets = resets
+    state.days = days
+    localStorage.setItem(SUPPRESSED_STORAGE_KEY, JSON.stringify({ resets, days }))
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readBool(key) {
   try {
@@ -28,7 +71,7 @@ function writeBool(key, value) {
   }
 }
 
-export function useProcessWatcher({ games, now, onAutoCheck }) {
+export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }) {
   const enabled = ref(typeof window !== 'undefined' ? readBool(ENABLED_STORAGE_KEY) : false)
   const browserNotifEnabled = ref(
     typeof window !== 'undefined' ? readBool(NOTIF_STORAGE_KEY) : false,
@@ -39,14 +82,24 @@ export function useProcessWatcher({ games, now, onAutoCheck }) {
   )
   const pendingMatches = ref([])
 
-  const suppressedResetByGameId = {}
+  const suppressions =
+    typeof window !== 'undefined' ? loadSuppressions() : { resets: {}, days: {} }
   const inFlightIds = new Set()
   let timerId = null
   let disposed = false
 
   function suppressForCycle(game, at = now.value) {
     if (!game?.id) return
-    suppressedResetByGameId[game.id] = nextReset(game, at).getTime()
+    const atDate = at instanceof Date ? at : new Date(at ?? Date.now())
+    suppressions.resets[game.id] = nextReset(game, atDate).getTime()
+    saveSuppressions(suppressions, atDate.getTime())
+  }
+
+  function suppressHistoryDay(game, dayKey, at = now.value) {
+    if (!game?.id || !dayKey) return
+    const nowMs = at instanceof Date ? at.getTime() : Date.now()
+    suppressions.days[`${game.id}:${dayKey}`] = nowMs + DAY_SUPPRESSION_TTL_MS
+    saveSuppressions(suppressions, nowMs)
   }
 
   function clearSchedule() {
@@ -104,6 +157,7 @@ export function useProcessWatcher({ games, now, onAutoCheck }) {
       }
       const data = await res.json()
       const entries = Array.isArray(data?.entries) ? data.entries : []
+      const recentSessions = Array.isArray(data?.recentSessions) ? data.recentSessions : []
 
       status.value = 'connected'
       nextDelay = ACTIVE_POLL_MS
@@ -121,7 +175,7 @@ export function useProcessWatcher({ games, now, onAutoCheck }) {
 
       const candidates = findAutoCheckCandidates(games.value, entries, {
         now: currentTime,
-        suppressedResetByGameId,
+        suppressedResetByGameId: suppressions.resets,
       })
 
       for (const { game, entry } of candidates) {
@@ -132,6 +186,36 @@ export function useProcessWatcher({ games, now, onAutoCheck }) {
           sendBackgroundNotification(game)
         } finally {
           inFlightIds.delete(game.id)
+        }
+      }
+
+      const logged = findLoggedSessionCandidates(games.value, recentSessions, {
+        now: currentTime,
+        suppressedResetByGameId: suppressions.resets,
+        suppressedDayKeys: suppressions.days,
+      })
+
+      for (const { game, session } of logged.currentCycle) {
+        if (inFlightIds.has(game.id)) continue
+        inFlightIds.add(game.id)
+        try {
+          await onAutoCheck(game, { ...session, fromLog: true })
+          sendBackgroundNotification(game)
+        } finally {
+          inFlightIds.delete(game.id)
+        }
+      }
+
+      if (onBackfillHistory) {
+        for (const { game, dayKey, session } of logged.pastCycleBackfills) {
+          const flightKey = `${game.id}:${dayKey}`
+          if (inFlightIds.has(flightKey)) continue
+          inFlightIds.add(flightKey)
+          try {
+            await onBackfillHistory(game, dayKey, session)
+          } finally {
+            inFlightIds.delete(flightKey)
+          }
         }
       }
     } catch {
@@ -219,6 +303,7 @@ export function useProcessWatcher({ games, now, onAutoCheck }) {
     setEnabled,
     setBrowserNotifEnabled,
     suppressForCycle,
+    suppressHistoryDay,
     pollOnce,
   }
 }

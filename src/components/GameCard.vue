@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { calculateStreaks } from '@/lib/history'
 import {
   formatCountdown,
   formatDurationShort,
@@ -37,6 +38,7 @@ const localReset = computed(() => formatLocalResetTime(props.game, props.now))
 const serverReset = computed(
   () => `${formatServerResetTime(props.game)} ${formatUtcOffset(props.game.utcOffsetMin)}`,
 )
+const streakDays = computed(() => calculateStreaks(props.game, props.now).current)
 
 const initials = computed(() => {
   const words = (props.game.name || '?').trim().split(/\s+/)
@@ -111,6 +113,28 @@ const initials = computed(() => {
           <span v-if="state === 'done'" class="status-tag is-done">Done</span>
           <span v-else-if="state === 'urgent'" class="status-tag is-urgent">
             Due in {{ shortLeft }}
+          </span>
+          <span
+            v-if="streakDays > 0"
+            class="status-tag is-streak"
+            :title="`${streakDays}-day login streak`"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"
+              />
+            </svg>
+            {{ streakDays }}d
           </span>
           <span v-if="isMuted" class="status-tag is-muted-tag">Muted</span>
         </span>
@@ -413,6 +437,14 @@ const initials = computed(() => {
 
 .status-tag.is-urgent {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--urgent-text);
+}
+
+.status-tag.is-streak {
+  gap: 0.2rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--urgent-text);
 }
 

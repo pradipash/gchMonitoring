@@ -24,6 +24,7 @@ const emit = defineEmits([
   'sign-in',
   'sign-out',
   'add-game',
+  'open-history',
   'toggle-watcher',
   'toggle-browser-notif',
 ])
@@ -108,6 +109,30 @@ const watcherStatusLabel = computed(() => {
         </div>
 
         <div class="header-actions">
+          <button
+            type="button"
+            class="btn header-icon-btn"
+            aria-label="Open history calendar"
+            title="History calendar"
+            @click="emit('open-history')"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" />
+              <path d="M16 2v4M8 2v4M3 10h18" />
+            </svg>
+            <span class="desktop-only">History</span>
+          </button>
+
           <button
             type="button"
             class="btn header-icon-btn watcher-btn"

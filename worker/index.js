@@ -1,4 +1,4 @@
-import { findDueGames, formatDiscordMessage } from '../src/lib/remind.js'
+import { findDueGames, formatDiscordPayload } from '../src/lib/remind.js'
 import { nextReset } from '../src/lib/reset.js'
 
 const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore'
@@ -120,11 +120,11 @@ async function markReminded(docName, targetResetDate, accessToken) {
   }
 }
 
-async function postToDiscord(webhookUrl, content) {
+async function postToDiscord(webhookUrl, payload) {
   const res = await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(payload),
   })
   if (!res.ok) {
     throw new Error(`Discord webhook failed (${res.status}): ${await res.text()}`)
@@ -146,8 +146,8 @@ export async function runReminderCheck(env, now = new Date()) {
     return { checked: games.length, reminded: [] }
   }
 
-  const message = formatDiscordMessage(due, now)
-  await postToDiscord(env.DISCORD_WEBHOOK_URL, message)
+  const payload = formatDiscordPayload(due, now, { roleId: env.DISCORD_ROLE_ID })
+  await postToDiscord(env.DISCORD_WEBHOOK_URL, payload)
   await Promise.all(
     due.map((game) => markReminded(game._docName, nextReset(game, now), accessToken)),
   )
