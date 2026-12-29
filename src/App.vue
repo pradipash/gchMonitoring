@@ -40,6 +40,7 @@ const toastRef = ref(null)
 const savingEditor = ref(false)
 const actionError = ref('')
 const guestBannerDismissed = ref(false)
+let checkingToastId = null
 
 const {
   enabled: watcherEnabled,
@@ -53,7 +54,39 @@ const {
   suppressHistoryDay,
 } = useProcessWatcher({
   games,
+  loading,
   now,
+  onCheckStart: () => {
+    if (checkingToastId !== null) {
+      toastRef.value?.dismissToast(checkingToastId, { manageFocus: false })
+    }
+    checkingToastId =
+      toastRef.value?.pushToast({
+        variant: 'loading',
+        title: 'Checking played games…',
+        detail: 'Reading PC watcher activity',
+      }) ?? null
+  },
+  onCheckComplete: ({ checkedCount, status }) => {
+    if (checkingToastId !== null) {
+      toastRef.value?.dismissToast(checkingToastId, { manageFocus: false })
+      checkingToastId = null
+    }
+    if (checkedCount > 0) return
+    if (status === 'connected') {
+      toastRef.value?.pushToast({
+        variant: 'info',
+        title: 'No new games played',
+        detail: 'No uncompleted games found in watcher log',
+      })
+    } else if (status === 'offline') {
+      toastRef.value?.pushToast({
+        variant: 'info',
+        title: 'PC watcher not connected',
+        detail: 'Start GachaWatcher.exe to auto-check games',
+      })
+    }
+  },
   onAutoCheck: async (game, entry) => {
     await markDone(game, now.value)
     let detail
@@ -71,6 +104,7 @@ const {
       detail = `Detected ${detectedLabel}`
     }
     toastRef.value?.pushToast({
+      variant: 'success',
       title: `${game.name} auto-checked`,
       detail,
       onUndo: async () => {
@@ -79,11 +113,18 @@ const {
       },
     })
   },
-  onBackfillHistory: async (game, dayKey) => {
+  onBackfillHistory: async (game, dayKey, session) => {
     await markHistoryDay(game, dayKey, now.value)
+    const timePart = session?.lastSeenAt
+      ? ` at ${new Date(session.lastSeenAt).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}`
+      : ''
     toastRef.value?.pushToast({
+      variant: 'success',
       title: `${game.name} history updated`,
-      detail: `Logged on ${dayKey}`,
+      detail: `Logged on ${dayKey}${timePart}`,
       onUndo: async () => {
         suppressHistoryDay(game, dayKey, now.value)
         await toggleHistoryDay(game, dayKey, now.value)

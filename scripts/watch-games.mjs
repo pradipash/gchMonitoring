@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { matchRunningGame } from '../src/lib/processMatch.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -11,27 +12,20 @@ export const POLL_INTERVAL_MS = 5000
 export const DEFAULT_HOLD_MS = 60_000
 export const SESSION_RETENTION_MS = 72 * 60 * 60 * 1000
 
-const IGNORED_LOG_PROCESSES = new Set([
-  'idle',
-  'system',
-  'registry',
-  'smss',
-  'csrss',
-  'wininit',
-  'services',
-  'lsass',
-  'svchost',
-  'fontdrvhost',
-  'dwm',
-  'conhost',
-  'runtimebroker',
-  'searchhost',
-  'sihost',
-  'taskhostw',
-  'ctfmon',
-  'audiodg',
-  'memory compression',
-])
+const DEFAULT_TRACKED_GAMES = [
+  { id: 'ba', name: 'Blue Archive' },
+  { id: 'zzz', name: 'Zenless Zone Zero' },
+  { id: 'ak', name: 'Arknights' },
+  { id: 'gfl2', name: 'Girls Frontline 2' },
+]
+
+export function isTrackedGameEntry(entry, trackedGames = DEFAULT_TRACKED_GAMES) {
+  if (!entry) return false
+  const list = Array.isArray(trackedGames) && trackedGames.length > 0
+    ? trackedGames
+    : DEFAULT_TRACKED_GAMES
+  return list.some((game) => Boolean(matchRunningGame(game, [entry])))
+}
 
 const ALLOWED_ORIGINS = new Set([
   'https://pradipash.github.io',
@@ -93,10 +87,14 @@ export function updateSessionLog(
   sessionMap,
   entries,
   nowMs = Date.now(),
-  { holdMs = DEFAULT_HOLD_MS, retentionMs = SESSION_RETENTION_MS } = {},
+  {
+    holdMs = DEFAULT_HOLD_MS,
+    retentionMs = SESSION_RETENTION_MS,
+    trackedGames = DEFAULT_TRACKED_GAMES,
+  } = {},
 ) {
   for (const [key, session] of sessionMap.entries()) {
-    if (nowMs - session.lastSeenAt > retentionMs) {
+    if (nowMs - session.lastSeenAt > retentionMs || !isTrackedGameEntry(session, trackedGames)) {
       sessionMap.delete(key)
     }
   }
@@ -108,7 +106,7 @@ export function updateSessionLog(
     const proc = String(entry?.process ?? '').trim()
     const title = String(entry?.title ?? '').trim()
     if (!proc) continue
-    if (IGNORED_LOG_PROCESSES.has(proc.toLowerCase().replace(/\.exe$/, ''))) continue
+    if (!isTrackedGameEntry({ process: proc, title, runningMs }, trackedGames)) continue
 
     const firstSeenAt = Math.max(0, nowMs - runningMs)
     const baseKey = entryKey(proc, title)
@@ -194,7 +192,7 @@ function applyCorsHeaders(req, res) {
   if (req.headers['access-control-request-private-network'] === 'true' || origin) {
     res.setHeader('Access-Control-Allow-Private-Network', 'true')
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
   return true
 }
@@ -203,6 +201,7 @@ function startServer() {
   const args = parseArgs(process.argv.slice(2))
   const trackerMap = new Map()
   const sessionMap = new Map()
+  let trackedGames = [...DEFAULT_TRACKED_GAMES]
   let latestEntries = []
   let latestSessions = []
 
@@ -217,7 +216,7 @@ function startServer() {
     try {
       const raw = await pollWindowsProcesses()
       latestEntries = updateTrackedEntries(trackerMap, raw, nowMs)
-      latestSessions = updateSessionLog(sessionMap, latestEntries, nowMs)
+      latestSessions = updateSessionLog(sessionMap, latestEntries, nowMs, { trackedGames })
     } catch (err) {
       console.error('[watch-games] Failed to poll processes:', err.message)
     }
@@ -237,6 +236,28 @@ function startServer() {
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
       res.end()
+      return
+    }
+
+    if (req.method === 'POST' && url.pathname === '/games') {
+      let body = ''
+      req.on('data', (chunk) => {
+        body += chunk
+      })
+      req.on('end', () => {
+        try {
+          const parsed = JSON.parse(body || '{}')
+          if (Array.isArray(parsed?.games) && parsed.games.length > 0) {
+            trackedGames = parsed.games
+              .filter((g) => g && typeof g.name === 'string' && g.name.trim())
+              .map((g) => ({ id: String(g.id ?? ''), name: g.name.trim() }))
+          }
+        } catch {
+          // Ignore invalid JSON
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
       return
     }
 

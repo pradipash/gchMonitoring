@@ -28,6 +28,17 @@ namespace GachaWatcher
         public long runningMs { get; set; }
     }
 
+    internal sealed class TrackedGame
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+    }
+
+    internal sealed class TrackedGamesPayload
+    {
+        public List<TrackedGame> games { get; set; }
+    }
+
     internal sealed class TrayApp : ApplicationContext
     {
         private const int Port = 41937;
@@ -48,12 +59,12 @@ namespace GachaWatcher
             "http://127.0.0.1:4173"
         };
 
-        private static readonly HashSet<string> IgnoredLogProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        private static readonly HashSet<string> IgnoredTitleProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "idle", "system", "registry", "smss", "csrss", "wininit",
-            "services", "lsass", "svchost", "fontdrvhost", "dwm", "conhost",
-            "runtimebroker", "searchhost", "sihost", "taskhostw", "ctfmon",
-            "audiodg", "memory compression"
+            "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
+            "discord", "code", "explorer", "obs64", "obs32", "vlc", "spotify",
+            "steamwebhelper", "epicwebhelper", "powershell", "pwsh",
+            "windowsterminal", "cmd"
         };
 
         private readonly NotifyIcon _trayIcon;
@@ -63,8 +74,10 @@ namespace GachaWatcher
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly Dictionary<string, long> _firstSeenByKey = new Dictionary<string, long>();
         private readonly List<SessionRecord> _sessions = new List<SessionRecord>();
+        private readonly List<TrackedGame> _trackedGames = new List<TrackedGame>();
         private readonly string _logDir;
         private readonly string _logPath;
+        private readonly string _trackedGamesPath;
         private readonly object _stateLock = new object();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
 
@@ -80,6 +93,8 @@ namespace GachaWatcher
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "GachaResetWatcher");
             _logPath = Path.Combine(_logDir, "sessions.json");
+            _trackedGamesPath = Path.Combine(_logDir, "tracked-games.json");
+            LoadTrackedGames();
             LoadSessions();
 
             _statusItem = new ToolStripMenuItem("Starting watcher...") { Enabled = false };
@@ -233,6 +248,149 @@ namespace GachaWatcher
             return copy;
         }
 
+        private static string StripExe(string value)
+        {
+            string s = (value ?? string.Empty).Trim().ToLowerInvariant();
+            return s.EndsWith(".exe", StringComparison.Ordinal) ? s.Substring(0, s.Length - 4) : s;
+        }
+
+        private static string CompactAlnum(string value)
+        {
+            string s = (value ?? string.Empty).Trim().ToLowerInvariant();
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static bool EntryMatchesGame(TrackedGame game, string processName, string windowTitle)
+        {
+            string proc = StripExe(processName);
+            string title = (windowTitle ?? string.Empty).Trim().ToLowerInvariant();
+            if (proc.Length == 0 && title.Length == 0) return false;
+
+            bool titleAllowed = title.Length > 0 && !IgnoredTitleProcesses.Contains(proc);
+            string id = (game.id ?? string.Empty).Trim().ToLowerInvariant();
+            string name = (game.name ?? string.Empty).Trim().ToLowerInvariant();
+
+            if (id == "ba" || name.Contains("blue archive"))
+            {
+                return proc == "bluearchive" || (titleAllowed && title.Contains("blue archive"));
+            }
+            if (id == "zzz" || name.Contains("zenless"))
+            {
+                return proc == "zenlesszonezero" || (titleAllowed && (title.Contains("zenlesszonezero") || title.Contains("zenless zone zero")));
+            }
+            if (id == "ak" || name.Contains("arknights"))
+            {
+                return proc == "arknights" || (titleAllowed && title.Contains("arknights"));
+            }
+            if (id == "gfl2" || name.Contains("frontline 2") || name.Contains("gfl2"))
+            {
+                return proc == "gf2_exilium" || proc == "gf2exilium" ||
+                    (titleAllowed && (title.Contains("girls' frontline 2") || title.Contains("girls frontline 2") || title.Contains("gf2")));
+            }
+
+            string compactGame = CompactAlnum(name);
+            if (compactGame.Length >= 4 && CompactAlnum(proc) == compactGame)
+            {
+                return true;
+            }
+            if (titleAllowed && name.Length >= 4 && title.Contains(name))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private bool MatchesAnyTrackedGame(string processName, string windowTitle)
+        {
+            List<TrackedGame> gamesSnapshot;
+            lock (_stateLock)
+            {
+                gamesSnapshot = new List<TrackedGame>(_trackedGames);
+            }
+            for (int i = 0; i < gamesSnapshot.Count; i++)
+            {
+                if (EntryMatchesGame(gamesSnapshot[i], processName, windowTitle)) return true;
+            }
+            return false;
+        }
+
+        private void SeedDefaultTrackedGames()
+        {
+            _trackedGames.Clear();
+            _trackedGames.Add(new TrackedGame { id = "ba", name = "Blue Archive" });
+            _trackedGames.Add(new TrackedGame { id = "zzz", name = "Zenless Zone Zero" });
+            _trackedGames.Add(new TrackedGame { id = "ak", name = "Arknights" });
+            _trackedGames.Add(new TrackedGame { id = "gfl2", name = "Girls Frontline 2" });
+        }
+
+        private void LoadTrackedGames()
+        {
+            try
+            {
+                if (File.Exists(_trackedGamesPath))
+                {
+                    string raw = File.ReadAllText(_trackedGamesPath, Encoding.UTF8);
+                    var loaded = _json.Deserialize<List<TrackedGame>>(raw);
+                    if (loaded != null && loaded.Count > 0)
+                    {
+                        _trackedGames.Clear();
+                        foreach (TrackedGame g in loaded)
+                        {
+                            if (g != null && !string.IsNullOrWhiteSpace(g.name))
+                            {
+                                _trackedGames.Add(new TrackedGame { id = g.id ?? string.Empty, name = g.name.Trim() });
+                            }
+                        }
+                        if (_trackedGames.Count > 0) return;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to default tracked games
+            }
+            SeedDefaultTrackedGames();
+        }
+
+        private void SaveTrackedGames(List<TrackedGame> games)
+        {
+            if (games == null || games.Count == 0) return;
+            var cleaned = new List<TrackedGame>();
+            foreach (TrackedGame g in games)
+            {
+                if (g != null && !string.IsNullOrWhiteSpace(g.name))
+                {
+                    cleaned.Add(new TrackedGame { id = g.id ?? string.Empty, name = g.name.Trim() });
+                }
+            }
+            if (cleaned.Count == 0) return;
+
+            lock (_stateLock)
+            {
+                _trackedGames.Clear();
+                _trackedGames.AddRange(cleaned);
+            }
+
+            try
+            {
+                if (!Directory.Exists(_logDir)) Directory.CreateDirectory(_logDir);
+                string tmpPath = _trackedGamesPath + ".tmp";
+                File.WriteAllText(tmpPath, _json.Serialize(cleaned), Encoding.UTF8);
+                if (File.Exists(_trackedGamesPath)) File.Delete(_trackedGamesPath);
+                File.Move(tmpPath, _trackedGamesPath);
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
         private void LoadSessions()
         {
             try
@@ -244,15 +402,21 @@ namespace GachaWatcher
                 if (loaded == null) return;
 
                 long now = NowMs();
+                bool pruned = false;
                 foreach (SessionRecord s in loaded)
                 {
-                    if (s == null || string.IsNullOrEmpty(s.process)) continue;
-                    if (now - s.lastSeenAt > RetentionMs) continue;
+                    if (s == null || string.IsNullOrEmpty(s.process)) { pruned = true; continue; }
+                    if (now - s.lastSeenAt > RetentionMs) { pruned = true; continue; }
+                    if (!MatchesAnyTrackedGame(s.process, s.title)) { pruned = true; continue; }
                     _sessions.Add(s);
                 }
                 lock (_stateLock)
                 {
                     _latestSessions = CloneSessions(_sessions);
+                }
+                if (pruned)
+                {
+                    FlushSessions(now);
                 }
             }
             catch
@@ -263,7 +427,7 @@ namespace GachaWatcher
 
         private void UpdateSessionLog(List<ProcessEntry> entries, long now)
         {
-            int removed = _sessions.RemoveAll(s => now - s.lastSeenAt > RetentionMs);
+            int removed = _sessions.RemoveAll(s => now - s.lastSeenAt > RetentionMs || !MatchesAnyTrackedGame(s.process, s.title));
             bool newSessionAdded = false;
             if (removed > 0) _sessionsDirty = true;
 
@@ -272,7 +436,7 @@ namespace GachaWatcher
                 ProcessEntry entry = entries[i];
                 if (entry.runningMs < HoldMs) continue;
                 if (string.IsNullOrEmpty(entry.process)) continue;
-                if (IgnoredLogProcesses.Contains(entry.process)) continue;
+                if (!MatchesAnyTrackedGame(entry.process, entry.title)) continue;
 
                 long firstSeen = Math.Max(0L, now - entry.runningMs);
                 SessionRecord match = null;
@@ -400,7 +564,7 @@ namespace GachaWatcher
                 {
                     res.Headers["Access-Control-Allow-Private-Network"] = "true";
                 }
-                res.Headers["Access-Control-Allow-Methods"] = "GET, OPTIONS";
+                res.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
                 res.Headers["Access-Control-Allow-Headers"] = "Content-Type";
 
                 if (string.Equals(req.HttpMethod, "OPTIONS", StringComparison.OrdinalIgnoreCase))
@@ -411,6 +575,22 @@ namespace GachaWatcher
                 }
 
                 string path = req.Url != null ? req.Url.AbsolutePath : "/";
+                if (string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(path, "/games", StringComparison.Ordinal))
+                {
+                    string body;
+                    using (var reader = new StreamReader(req.InputStream, Encoding.UTF8))
+                    {
+                        body = reader.ReadToEnd();
+                    }
+                    var payload = _json.Deserialize<TrackedGamesPayload>(body);
+                    if (payload != null && payload.games != null)
+                    {
+                        SaveTrackedGames(payload.games);
+                    }
+                    WriteJson(res, 200, "{\"ok\":true}");
+                    return;
+                }
                 if (string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(path, "/status", StringComparison.Ordinal))
                 {

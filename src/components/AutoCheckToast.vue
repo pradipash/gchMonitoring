@@ -1,9 +1,11 @@
 <script setup>
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
-const AUTO_DISMISS_MS = 10_000
+const AUTO_DISMISS_MS = 60_000
+const MAX_COLLAPSED = 3
 
 const toasts = ref([])
+const expanded = ref(false)
 const liveAnnouncement = ref('')
 const popoverRef = ref(null)
 const itemRefs = new Map()
@@ -49,7 +51,8 @@ function syncPopoverVisibility() {
 }
 
 function announce(toast) {
-  const msg = `${toast.title} — ${toast.detail}. Actions available.`
+  const detailPart = toast.detail ? ` — ${toast.detail}` : ''
+  const msg = `${toast.title}${detailPart}.`
   if (typeof document !== 'undefined' && typeof document.ariaNotify === 'function') {
     document.ariaNotify(msg)
     return
@@ -79,16 +82,18 @@ function scheduleDismiss(id) {
   timers.set(id, timer)
 }
 
-function pushToast({ title, detail, onUndo }) {
+function pushToast({ id: providedId, title, detail, variant = 'success', onUndo }) {
+  const id = providedId ?? nextToastId++
   if (isModalOpen()) {
-    deferredQueue.push({ title, detail, onUndo })
-    return
+    deferredQueue.push({ id, title, detail, variant, onUndo })
+    return id
   }
 
   const toast = {
-    id: nextToastId++,
+    id,
     title,
     detail,
+    variant,
     onUndo,
   }
   toasts.value = [...toasts.value, toast]
@@ -97,11 +102,17 @@ function pushToast({ title, detail, onUndo }) {
     syncPopoverVisibility()
     scheduleDismiss(toast.id)
   })
+  return id
 }
 
 function dismissToast(id, { manageFocus = true } = {}) {
   clearDismissTimer(id)
   hoveredOrFocused.delete(id)
+
+  const deferredIdx = deferredQueue.findIndex((t) => t.id === id)
+  if (deferredIdx !== -1) {
+    deferredQueue.splice(deferredIdx, 1)
+  }
 
   const index = toasts.value.findIndex((t) => t.id === id)
   if (index === -1) return
@@ -166,6 +177,15 @@ function onToastMouseLeave(id) {
   scheduleDismiss(id)
 }
 
+function dismissAll() {
+  for (const timer of timers.values()) clearTimeout(timer)
+  timers.clear()
+  hoveredOrFocused.clear()
+  deferredQueue.length = 0
+  expanded.value = false
+  toasts.value = []
+  nextTick(syncPopoverVisibility)
+}
 function flushDeferred() {
   if (isModalOpen() || deferredQueue.length === 0) return
   while (deferredQueue.length > 0) {
@@ -190,7 +210,10 @@ if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') 
 
 watch(
   () => toasts.value.length,
-  () => {
+  (len) => {
+    if (len <= MAX_COLLAPSED) {
+      expanded.value = false
+    }
     nextTick(syncPopoverVisibility)
   },
 )
@@ -201,7 +224,7 @@ onBeforeUnmount(() => {
   modalObserver?.disconnect()
 })
 
-defineExpose({ pushToast })
+defineExpose({ pushToast, dismissToast })
 </script>
 
 <template>
@@ -209,50 +232,78 @@ defineExpose({ pushToast })
     <p class="visually-hidden">Screen reader announcements</p>
     <div class="visually-hidden" aria-live="polite">{{ liveAnnouncement }}</div>
 
-    <div ref="popoverRef" popover="manual" class="toast-stack">
-      <div
-        v-for="toast in toasts"
-        :key="toast.id"
-        :ref="(el) => setItemRef(toast.id, el)"
-        class="toast-card"
-        @mouseenter="onToastMouseEnter(toast.id)"
-        @mouseleave="onToastMouseLeave(toast.id)"
-        @focusin="onToastFocusIn(toast.id)"
-        @focusout="(e) => onToastFocusOut(toast.id, e)"
-      >
-        <span class="toast-dot" aria-hidden="true"></span>
-        <div class="toast-body">
-          <p class="toast-title">{{ toast.title }}</p>
-          <p v-if="toast.detail" class="toast-detail">{{ toast.detail }}</p>
-        </div>
-        <div class="toast-actions">
-          <button
-            v-if="toast.onUndo"
-            type="button"
-            class="btn toast-undo"
-            @click="handleUndo(toast)"
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            class="toast-close"
-            aria-label="Dismiss notification"
-            @click="dismissToast(toast.id)"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
+    <div ref="popoverRef" popover="manual" class="toast-stack" :class="{ 'is-expanded': expanded }">
+      <div v-if="toasts.length > MAX_COLLAPSED" class="toast-stack-bar">
+        <button
+          type="button"
+          class="toast-stack-btn"
+          @click="expanded = !expanded"
+        >
+          {{ expanded ? 'Collapse' : `+${toasts.length - MAX_COLLAPSED} more` }}
+        </button>
+        <button
+          type="button"
+          class="toast-stack-btn"
+          @click="dismissAll"
+        >
+          Clear all ({{ toasts.length }})
+        </button>
+      </div>
+
+      <div class="toast-list">
+        <div
+          v-for="(toast, idx) in toasts"
+          v-show="expanded || idx >= toasts.length - MAX_COLLAPSED"
+          :key="toast.id"
+          :ref="(el) => setItemRef(toast.id, el)"
+          class="toast-card"
+          :class="`is-${toast.variant || 'success'}`"
+          title="Click to dismiss"
+          @click="dismissToast(toast.id)"
+          @mouseenter="onToastMouseEnter(toast.id)"
+          @mouseleave="onToastMouseLeave(toast.id)"
+          @focusin="onToastFocusIn(toast.id)"
+          @focusout="(e) => onToastFocusOut(toast.id, e)"
+        >
+          <span
+            v-if="toast.variant === 'loading'"
+            class="toast-spinner"
+            aria-hidden="true"
+          ></span>
+          <span v-else class="toast-dot" aria-hidden="true"></span>
+          <div class="toast-body">
+            <p class="toast-title">{{ toast.title }}</p>
+            <p v-if="toast.detail" class="toast-detail">{{ toast.detail }}</p>
+          </div>
+          <div class="toast-actions">
+            <button
+              v-if="toast.onUndo"
+              type="button"
+              class="btn toast-undo"
+              @click.stop="handleUndo(toast)"
             >
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
+              Undo
+            </button>
+            <button
+              type="button"
+              class="toast-close"
+              aria-label="Dismiss notification"
+              @click.stop="dismissToast(toast.id)"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -286,7 +337,8 @@ defineExpose({ pushToast })
 .toast-stack:is(:popover-open, .\:popover-open) {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.45rem;
+  max-height: calc(100dvh - 5.5rem);
   opacity: 1;
 
   @starting-style {
@@ -300,6 +352,40 @@ defineExpose({ pushToast })
       transform: translateY(8px);
     }
   }
+}
+
+.toast-stack-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.toast-stack-btn {
+  min-block-size: max(1.75rem, var(--target-size));
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+}
+
+.toast-stack-btn:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.toast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.125rem;
 }
 
 @media (max-width: 639px) {
@@ -325,6 +411,15 @@ defineExpose({ pushToast })
   border: 1px solid var(--done-border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
   color: var(--text);
+  cursor: pointer;
+}
+
+.toast-card.is-loading {
+  border-color: var(--urgent-border);
+}
+
+.toast-card.is-info {
+  border-color: var(--border);
 }
 
 .toast-dot {
@@ -333,6 +428,32 @@ defineExpose({ pushToast })
   height: 0.5rem;
   border-radius: 999px;
   background: var(--done-text);
+}
+
+.toast-card.is-info .toast-dot {
+  background: var(--text-muted);
+}
+
+.toast-spinner {
+  flex-shrink: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: toast-spin 0.85s linear infinite;
+}
+
+@keyframes toast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-spinner {
+    animation: none;
+  }
 }
 
 .toast-body {

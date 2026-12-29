@@ -170,7 +170,8 @@ export function useGames(userRef) {
     const key = cycleKey(game, now)
 
     if (!uid) {
-      const existing = Array.isArray(game.completedDays) ? game.completedDays : []
+      const latest = games.value.find((g) => g.id === game.id) ?? game
+      const existing = Array.isArray(latest.completedDays) ? latest.completedDays : []
       const nextDays = nextDone
         ? existing.includes(key)
           ? existing
@@ -180,7 +181,7 @@ export function useGames(userRef) {
         lastDoneAt: nextDone ? now.toISOString() : null,
         completedDays: nextDays,
       }
-      if (nextDone && (!game.trackingSince || key < game.trackingSince)) {
+      if (nextDone && (!latest.trackingSince || key < latest.trackingSince)) {
         patch.trackingSince = key
       }
       updateGuestGame(game.id, patch)
@@ -214,12 +215,13 @@ export function useGames(userRef) {
 
   async function toggleHistoryDay(game, dayKey, now = new Date()) {
     if (!game?.id || !dayKey) return
-    const currentKey = cycleKey(game, now)
-    const existing = Array.isArray(game.completedDays) ? game.completedDays : []
-    const wasDone = existing.includes(dayKey) || (dayKey === currentKey && isDone(game, now))
+    const latest = games.value.find((g) => g.id === game.id) ?? game
+    const currentKey = cycleKey(latest, now)
+    const existing = Array.isArray(latest.completedDays) ? latest.completedDays : []
+    const wasDone = existing.includes(dayKey) || (dayKey === currentKey && isDone(latest, now))
 
     if (dayKey === currentKey) {
-      await setDoneState(game, !wasDone, now)
+      await setDoneState(latest, !wasDone, now)
       return
     }
 
@@ -233,50 +235,51 @@ export function useGames(userRef) {
           : [...existing, dayKey]
         : existing.filter((d) => d !== dayKey)
       const patch = { completedDays: nextDays }
-      if (nextDone && (!game.trackingSince || dayKey < game.trackingSince)) {
+      if (nextDone && (!latest.trackingSince || dayKey < latest.trackingSince)) {
         patch.trackingSince = dayKey
       }
-      updateGuestGame(game.id, patch)
+      updateGuestGame(latest.id, patch)
       return
     }
 
     const patch = {
       completedDays: nextDone ? arrayUnion(dayKey) : arrayRemove(dayKey),
     }
-    if (nextDone && (!game.trackingSince || dayKey < game.trackingSince)) {
+    if (nextDone && (!latest.trackingSince || dayKey < latest.trackingSince)) {
       patch.trackingSince = dayKey
     }
-    await updateDoc(doc(db, 'users', uid, 'games', game.id), patch)
+    await updateDoc(doc(db, 'users', uid, 'games', latest.id), patch)
   }
 
   async function markHistoryDay(game, dayKey, now = new Date()) {
     if (!game?.id || !dayKey) return
-    const currentKey = cycleKey(game, now)
-    const existing = Array.isArray(game.completedDays) ? game.completedDays : []
-    if (existing.includes(dayKey) || (dayKey === currentKey && isDone(game, now))) {
+    const latest = games.value.find((g) => g.id === game.id) ?? game
+    const currentKey = cycleKey(latest, now)
+    const existing = Array.isArray(latest.completedDays) ? latest.completedDays : []
+    if (existing.includes(dayKey) || (dayKey === currentKey && isDone(latest, now))) {
       return
     }
 
     if (dayKey === currentKey) {
-      await setDoneState(game, true, now)
+      await setDoneState(latest, true, now)
       return
     }
 
     const uid = userRef.value?.uid
     if (!uid) {
       const patch = { completedDays: [...existing, dayKey] }
-      if (!game.trackingSince || dayKey < game.trackingSince) {
+      if (!latest.trackingSince || dayKey < latest.trackingSince) {
         patch.trackingSince = dayKey
       }
-      updateGuestGame(game.id, patch)
+      updateGuestGame(latest.id, patch)
       return
     }
 
     const patch = { completedDays: arrayUnion(dayKey) }
-    if (!game.trackingSince || dayKey < game.trackingSince) {
+    if (!latest.trackingSince || dayKey < latest.trackingSince) {
       patch.trackingSince = dayKey
     }
-    await updateDoc(doc(db, 'users', uid, 'games', game.id), patch)
+    await updateDoc(doc(db, 'users', uid, 'games', latest.id), patch)
   }
 
   async function toggleMute(game) {

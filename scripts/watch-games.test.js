@@ -46,7 +46,7 @@ describe('updateTrackedEntries', () => {
 })
 
 describe('updateSessionLog', () => {
-  it('records >=60s sessions, ignores noisy system processes, updates in-place, and prunes past 72h', () => {
+  it('records >=60s tracked gacha games only, ignores unrelated apps, updates in-place, and prunes past 72h', () => {
     const sessions = new Map()
     const t0 = 1_700_000_000_000
 
@@ -55,12 +55,14 @@ describe('updateSessionLog', () => {
       updateSessionLog(sessions, [{ process: 'BlueArchive', title: 'Blue Archive', runningMs: 59_000 }], t0),
     ).toEqual([])
 
-    // Crosses 60s -> logged; svchost is ignored
+    // Crosses 60s -> BlueArchive logged; svchost, notepad, and Chrome tab are ignored
     const first = updateSessionLog(
       sessions,
       [
         { process: 'BlueArchive', title: 'Blue Archive', runningMs: 60_000 },
         { process: 'svchost', title: '', runningMs: 300_000 },
+        { process: 'notepad', title: 'notes.txt', runningMs: 300_000 },
+        { process: 'chrome', title: 'Arknights Wiki - Google Chrome', runningMs: 300_000 },
       ],
       t0 + 60_000,
     )
@@ -81,6 +83,15 @@ describe('updateSessionLog', () => {
     expect(updated).toHaveLength(1)
     expect(updated[0].lastSeenAt).toBe(t0 + 90_000)
     expect(updated[0].runningMs).toBe(90_000)
+
+    // Custom synced game is logged when included in trackedGames
+    const custom = updateSessionLog(
+      sessions,
+      [{ process: 'Client-Win64-Shipping', title: 'Wuthering Waves', runningMs: 75_000 }],
+      t0 + 95_000,
+      { trackedGames: [{ id: 'ba', name: 'Blue Archive' }, { id: 'wuwa', name: 'Wuthering Waves' }] },
+    )
+    expect(custom.map((s) => s.title)).toContain('Wuthering Waves')
 
     // 73 hours later -> pruned
     const after73h = updateSessionLog(sessions, [], t0 + 73 * 60 * 60 * 1000)

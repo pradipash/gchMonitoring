@@ -7,6 +7,7 @@ import {
 import { isDone, nextReset } from '@/lib/reset'
 
 const WATCHER_URL = 'http://127.0.0.1:41937/status'
+const WATCHER_GAMES_URL = 'http://127.0.0.1:41937/games'
 const ENABLED_STORAGE_KEY = 'gch-watcher-enabled'
 const NOTIF_STORAGE_KEY = 'gch-browser-notif-enabled'
 const SUPPRESSED_STORAGE_KEY = 'gch-watcher-suppressed'
@@ -71,7 +72,15 @@ function writeBool(key, value) {
   }
 }
 
-export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }) {
+export function useProcessWatcher({
+  games,
+  loading,
+  now,
+  onAutoCheck,
+  onBackfillHistory,
+  onCheckStart,
+  onCheckComplete,
+}) {
   const enabled = ref(typeof window !== 'undefined' ? readBool(ENABLED_STORAGE_KEY) : false)
   const browserNotifEnabled = ref(
     typeof window !== 'undefined' ? readBool(NOTIF_STORAGE_KEY) : false,
@@ -87,6 +96,29 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
   const inFlightIds = new Set()
   let timerId = null
   let disposed = false
+  let initialCheckPending = enabled.value
+  let lastSyncedGamesSig = ''
+
+  async function syncTrackedGamesToWatcher() {
+    const list = (games.value ?? [])
+      .filter((g) => g?.name)
+      .map((g) => ({ id: g.id ?? '', name: g.name }))
+    if (list.length === 0) return
+    const sig = JSON.stringify(list)
+    if (sig === lastSyncedGamesSig) return
+    try {
+      const res = await fetch(WATCHER_GAMES_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ games: list }),
+      })
+      if (res.ok) {
+        lastSyncedGamesSig = sig
+      }
+    } catch {
+      // Ignore if watcher is offline or an older build without POST /games
+    }
+  }
 
   function suppressForCycle(game, at = now.value) {
     if (!game?.id) return
@@ -141,8 +173,19 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
 
   async function pollOnce() {
     if (!enabled.value || disposed) return
+    if (loading?.value) {
+      scheduleNext(500)
+      return
+    }
+
+    const isInitialCheck = initialCheckPending
+    if (isInitialCheck) {
+      initialCheckPending = false
+      onCheckStart?.()
+    }
 
     let nextDelay = OFFLINE_BACKOFF_MS
+    let checkedCount = 0
     try {
       const controller = new AbortController()
       const abortTimer = setTimeout(() => controller.abort(), 3000)
@@ -161,6 +204,7 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
 
       status.value = 'connected'
       nextDelay = ACTIVE_POLL_MS
+      syncTrackedGamesToWatcher()
 
       const currentTime = now.value ?? new Date()
       const activePending = []
@@ -183,6 +227,7 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
         inFlightIds.add(game.id)
         try {
           await onAutoCheck(game, entry)
+          checkedCount++
           sendBackgroundNotification(game)
         } finally {
           inFlightIds.delete(game.id)
@@ -200,6 +245,7 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
         inFlightIds.add(game.id)
         try {
           await onAutoCheck(game, { ...session, fromLog: true })
+          checkedCount++
           sendBackgroundNotification(game)
         } finally {
           inFlightIds.delete(game.id)
@@ -213,6 +259,7 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
           inFlightIds.add(flightKey)
           try {
             await onBackfillHistory(game, dayKey, session)
+            checkedCount++
           } finally {
             inFlightIds.delete(flightKey)
           }
@@ -221,8 +268,12 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
     } catch {
       status.value = enabled.value ? 'offline' : 'off'
       pendingMatches.value = []
+      lastSyncedGamesSig = ''
       nextDelay = OFFLINE_BACKOFF_MS
     } finally {
+      if (isInitialCheck) {
+        onCheckComplete?.({ checkedCount, status: status.value })
+      }
       scheduleNext(nextDelay)
     }
   }
@@ -233,9 +284,11 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
     writeBool(ENABLED_STORAGE_KEY, val)
     if (!val) {
       clearSchedule()
+      initialCheckPending = false
       status.value = 'off'
       pendingMatches.value = []
     } else {
+      initialCheckPending = true
       status.value = 'offline'
       pollOnce()
     }
@@ -272,6 +325,16 @@ export function useProcessWatcher({ games, now, onAutoCheck, onBackfillHistory }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange)
   }
+
+  watch(
+    games,
+    () => {
+      if (enabled.value && status.value === 'connected') {
+        syncTrackedGamesToWatcher()
+      }
+    },
+    { deep: false },
+  )
 
   watch(
     enabled,
